@@ -1,11 +1,11 @@
 cabal-version: 1.12
 
--- This file has been generated from package.yaml by hpack version 0.34.4.
+-- This file has been generated from package.yaml by hpack version 0.35.1.
 --
 -- see: https://github.com/sol/hpack
 
 name:           ecta
-version:        1.0.0.4
+version:        1.0.0.3
 description:    Please see the README on GitHub at <https://github.com/jkoppel/ecta#readme>
 homepage:       https://github.com/jkoppel/ecta#readme
 bug-reports:    https://github.com/jkoppel/ecta/issues
@@ -35,6 +35,7 @@ library
       Application.TermSearch.TermSearch
       Application.TermSearch.Type
       Application.TermSearch.Utils
+      Application.ZKP.ProofSearch
       Data.ECTA
       Data.ECTA.Internal.ECTA.Enumeration
       Data.ECTA.Internal.ECTA.Operations
@@ -110,9 +111,9 @@ library
     , unordered-containers
     , vector
     , vector-instances
+  default-language: Haskell2010
   if flag(profile-caches)
     cpp-options: -DPROFILE_CACHES
-  default-language: Haskell2010
 
 executable hectare
   main-is: Main.hs
@@ -163,9 +164,9 @@ executable hectare
     , time
     , unordered-containers
     , vector
+  default-language: Haskell2010
   if flag(profile-caches)
     cpp-options: -DPROFILE_CACHES
-  default-language: Haskell2010
 
 test-suite unit-tests
   type: exitcode-stdio-1.0
@@ -227,9 +228,9 @@ test-suite unit-tests
     , time
     , unordered-containers
     , vector
+  default-language: Haskell2010
   if flag(profile-caches)
     cpp-options: -DPROFILE_CACHES
-  default-language: Haskell2010
   build-tool-depends:
     hspec-discover:hspec-discover
 
@@ -285,6 +286,6 @@ benchmark mainbench
     , time
     , unordered-containers
     , vector
+  default-language: Haskell2010
   if flag(profile-caches)
     cpp-options: -DPROFILE_CACHES
-  default-language: Haskell2010

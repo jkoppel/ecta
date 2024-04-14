@@ -25,6 +25,8 @@ module Data.ECTA (
   , nodeCount
   , edgeCount
   , maxIndegree
+  , dropEdgeConstraints
+  , dropConstraints
   , union
   , intersect
   , withoutRedundantEdges

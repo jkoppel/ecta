@@ -29,6 +29,10 @@ module Data.ECTA.Internal.ECTA.Operations (
   , nodeRepresents
   , edgeRepresents
 
+  -- * Constraints
+  , dropEdgeConstraints
+  , dropConstraints
+
   -- * Intersection
   , intersect
   , dropRedundantEdges
@@ -213,6 +217,20 @@ edgeRepresents e = \t@(Term s ts) -> s == edgeSymbol e
         go !_ []      = True
         go !x (!y:ys) = (x == y) && (go x ys)
     {-# INLINE allTheSame #-}
+
+-----------
+------ Constraints
+----------- 
+
+dropEdgeConstraints :: Edge -> Edge
+dropEdgeConstraints e = Edge (edgeSymbol e) (edgeChildren e)
+
+dropConstraints :: Node -> Node
+dropConstraints = mapNodes dropNodeConstraints
+  where
+    dropNodeConstraints :: Node -> Node
+    dropNodeConstraints (Node es) = Node (map dropEdgeConstraints es)
+    dropNodeConstraints n         = n
 
 ------------
 ------ Intersect
@@ -518,7 +536,9 @@ reducePartially' = memo2 (NameTag "reducePartially'") go
     go _            (Rec _)    = error "reducePartially: unexpected Rec"
 
     reduceChildren :: EqConstraints -> Edge -> Edge
-    reduceChildren inheritedEcs e = setChildren e $ reduceWithInheritedEcs (inheritedEcs `combineEqConstraints` edgeEcs e) (edgeChildren e)
+    reduceChildren inheritedEcs e
+       -- | (edgeSymbol e) == "rewriteTerm" = e -- DO NOT COMMIT THIS
+       | otherwise = setChildren e $ reduceWithInheritedEcs (inheritedEcs `combineEqConstraints` edgeEcs e) (edgeChildren e)
 
     -- | Reduce children with inherited constraints
     --

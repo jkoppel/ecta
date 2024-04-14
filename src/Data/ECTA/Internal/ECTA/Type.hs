@@ -192,7 +192,7 @@ data InternedNode = MkInternedNode {
       -- | Maximum Mu nesting depth in the term
     , internedNodeNumNestedMu :: !Int
 
-      -- | Free variables in the term
+      -- | Free fvariables in the term
     , internedNodeFree :: !(Set RecNodeId)
     }
   deriving (Show)
@@ -275,9 +275,6 @@ nodeIdentity n                   = error $ "nodeIdentity: unexpected node " <> s
 
 setChildren :: Edge -> [Node] -> Edge
 setChildren e ns = mkEdge (edgeSymbol e) ns (edgeEcs e)
-
-_dropEcs :: Edge -> Edge
-_dropEcs e = Edge (edgeSymbol e) (edgeChildren e)
 
 
 -----------------------------------------------------------------
