@@ -53,7 +53,7 @@ import Control.Monad.State.Strict ( evalState, State, MonadState(..), modify' )
 import Data.Hashable ( hash, Hashable(..) )
 import qualified Data.HashMap.Strict as HashMap
 import qualified Data.IntSet as IntSet
-import Data.List ( inits, tails )
+import Data.List ( inits, sort, tails )
 import Data.Maybe ( catMaybes )
 import Data.Monoid ( Sum(..), First(..) )
 import Data.Semigroup ( Max(..) )
@@ -290,6 +290,18 @@ dropRedundantEdges origEs = concatMap reduceCluster $ {- traceShow (map (\es -> 
                          let (res, notRuledOut) = ruleOut e xs
                          in (res, x : notRuledOut)
 
+-- | Linear merge-join over two edge lists sorted by @symbolId . edgeSymbol@,
+--   deduplicating and dropping redundant edges per symbol group before interning the Node.
+mergeJoinEdges :: (Edge -> Edge -> Edge) -> [Edge] -> [Edge] -> [Edge]
+mergeJoinEdges f = mergeJoinGroups (symbolId . edgeSymbol) joinGroup
+  where
+    joinGroup :: [Edge] -> [Edge] -> [Edge]
+    joinGroup g1 g2 =
+      case [r | x <- g1, y <- g2, let !r = f x y, not (any (== EmptyNode) (edgeChildren r))] of
+        []  -> []
+        [x] -> [x]
+        xs  -> sort (dropRedundantEdges xs)
+
 intersectEdge :: Edge -> Edge -> Maybe Edge
 intersectEdge e1 e2
   | edgeSymbol e1 /= edgeSymbol e2 = Nothing
@@ -343,7 +355,7 @@ emptyIntersectionDom = ID Map.empty Set.empty
 
 intersectOpen :: (IntersectionDom, Node, Node) -> Node
 {-# NOINLINE intersectOpen #-}
-intersectOpen = memo (NameTag "intersectOpen") (\(dom, l, r) -> refold $ nodeDropRedundantEdges $ onNode dom l r)
+intersectOpen = memo (NameTag "intersectOpen") (\(dom, l, r) -> refold $ onNode dom l r)
   where
     onNode :: IntersectionDom -> Node -> Node -> Node
     onNode !dom l r =
@@ -380,10 +392,9 @@ intersectOpen = memo (NameTag "intersectOpen") (\(dom, l, r) -> refold $ nodeDro
 
           -- Finally, the real intersection work happens here
           (InternedNode l', InternedNode r') ->
-            Node $ hashJoin (hash . edgeSymbol)
-                            (\e e' -> intersectOpenEdge (dom, e, e'))
-                            (internedNodeEdges l')
-                            (internedNodeEdges r')
+            mkNodePreSorted $ mergeJoinEdges (\e e' -> intersectOpenEdge (dom, e, e'))
+                                             (internedNodeEdges l')
+                                             (internedNodeEdges r')
       where
         -- Node identities (should only be used (forced) if previously established the nodes are not empty)
         i, j :: Id
