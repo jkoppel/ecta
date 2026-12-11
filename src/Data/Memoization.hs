@@ -17,6 +17,8 @@ module Data.Memoization (
   , memo
   , memo2
   , memo2ById
+  , memoInverseIO
+  , memoInverse
   ) where
 
 import Data.Hashable ( Hashable(..) )
@@ -194,3 +196,47 @@ memo2ById :: (a -> Int) -> (b -> Int) -> MemoCacheTag -> (a -> b -> c) -> a -> b
 memo2ById idA idB tag f = let f' = unsafePerformIO (memo2ByIdIO idA idB tag f)
                           in \a b -> unsafeDupablePerformIO (f' a b)
 {-# NOINLINE memo2ById #-}
+
+--------------
+---- Inverse memoization
+--------------
+
+-- | Memoize the inverse of a function by recording @k -> x@ whenever @y@ (with @toKey y = Just k@)
+--   is produced from @x@. Returns @(record, lookupInv)@, where @record x y@ stores @k -> x@ and
+--   returns @y@, and @lookupInv fallback y@ returns the recorded @x@ or @fallback y@ on a miss.
+memoInverseIO :: forall k a b. (Eq k, Hashable k)
+              => (b -> Maybe k)
+              -> MemoCacheTag
+              -> IO (a -> b -> IO b, (b -> a) -> b -> IO a)
+memoInverseIO toKey tag = do
+    ht :: HT.BasicHashTable k a <- HT.new
+    cache <- initMetrics tag (AnyHashTable ht)
+    return (record ht, lookupInv ht cache)
+  where
+    record :: HT.BasicHashTable k a -> a -> b -> IO b
+    record ht x y = do
+      case toKey y of
+        Just k  -> HT.insert ht k x
+        Nothing -> return ()
+      return y
+
+    lookupInv :: HT.BasicHashTable k a -> MemoCache -> (b -> a) -> b -> IO a
+    lookupInv ht cache fallback y =
+      case toKey y of
+        Nothing -> return (fallback y)
+        Just k  -> do
+          bumpQueryCount cache
+          v <- HT.lookup ht k
+          case v of
+            Just x  -> return x
+            Nothing -> do bumpMissCount cache
+                          return (fallback y)
+
+memoInverse :: (Eq k, Hashable k)
+            => (b -> Maybe k)
+            -> MemoCacheTag
+            -> (a -> b -> b, (b -> a) -> b -> a)
+memoInverse toKey tag =
+    let (recordIO, lookupIO) = unsafePerformIO (memoInverseIO toKey tag)
+    in (\x y -> unsafeDupablePerformIO (recordIO x y), \fallback y -> unsafeDupablePerformIO (lookupIO fallback y))
+{-# NOINLINE memoInverse #-}
