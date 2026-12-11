@@ -75,7 +75,7 @@ import Data.Interned.Extended.HashTableBased ( Id )
 -- import Data.Interned ( Interned(..), unintern, Id, Cache, mkCache )
 -- import Data.Interned.Extended.SingleThreaded ( intern )
 
-import Data.Memoization ( MemoCacheTag(..), memo, memo2 )
+import Data.Memoization ( MemoCacheTag(..), memo, memo2, memo2ById )
 import Utility.Fixpoint
 import Utility.EquiJoin
 
@@ -308,19 +308,21 @@ intersectEdge e1 e2
   | otherwise                      = Just $ intersectEdgeSameSymbol e1 e2
 
 intersectEdgeSameSymbol :: Edge -> Edge -> Edge
-intersectEdgeSameSymbol = memo2 (NameTag "intersectEdgeSameSymbol") go
+intersectEdgeSameSymbol e1 e2
+  | e1 == e2              = e1
+  | edgeId e2 < edgeId e1 = intersectEdgeSameSymbolMemo e2 e1
+  | otherwise             = intersectEdgeSameSymbolMemo e1 e2
+{-# INLINE intersectEdgeSameSymbol #-}
+
+intersectEdgeSameSymbolMemo :: Edge -> Edge -> Edge
+intersectEdgeSameSymbolMemo = memo2ById edgeId edgeId (NameTag "intersectEdgeSameSymbol") go
   where
-    go e1          e2
-      | e2 < e1                                         = intersectEdgeSameSymbol e2 e1
-#ifdef DEFENSIVE_CHECKS
-    go (Edge s children1) (Edge _ children2)
-      | length children1 /= length children2            = error $ "Different lengths encountered for children of symbol " <> show s
-#endif
-    go e1                 e2                 =
-        mkEdge (edgeSymbol e1)
-               (zipWith intersect (edgeChildren e1) (edgeChildren e2))
-               (edgeEcs e1 `combineEqConstraints` edgeEcs e2)
-{-# NOINLINE intersectEdgeSameSymbol #-}
+    go :: Edge -> Edge -> Edge
+    go a b =
+      mkEdge (edgeSymbol a)
+             (zipWith intersect (edgeChildren a) (edgeChildren b))
+             (edgeEcs a `combineEqConstraints` edgeEcs b)
+{-# NOINLINE intersectEdgeSameSymbolMemo #-}
 
 ------------
 ------ New intersection
