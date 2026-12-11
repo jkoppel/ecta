@@ -358,6 +358,11 @@ mergeJoinEdges f = mergeJoinGroups (symbolId . edgeSymbol) joinGroup
         [x] -> [x]
         xs  -> reduceEdgeCluster (nubSort xs)
 
+intersectInternedNodes :: (Edge -> Edge -> Edge) -> InternedNode -> InternedNode -> Node
+intersectInternedNodes f nd1 nd2 =
+  mkNodePreSorted $ mergeJoinEdges f (internedNodeEdges nd1) (internedNodeEdges nd2)
+{-# INLINE intersectInternedNodes #-}
+
 intersectEdge :: Edge -> Edge -> Maybe Edge
 intersectEdge e1 e2
   | edgeSymbol e1 /= edgeSymbol e2 = Nothing
@@ -385,7 +390,32 @@ intersectEdgeSameSymbolMemo = memo2ById edgeId edgeId (NameTag "intersectEdgeSam
 ------------
 
 intersect :: Node -> Node -> Node
-intersect l r = intersectOpen (emptyIntersectionDom, l, r)
+intersect EmptyNode _ = EmptyNode
+intersect _ EmptyNode = EmptyNode
+intersect l r
+  | l == r    = l
+  | l > r     = intersect r l
+  | Set.null (freeVars l) && Set.null (freeVars r) = intersectClosedMemo l r
+  | otherwise = intersectOpen (emptyIntersectionDom, l, r)
+
+------ Closed-term fast path
+
+-- | PRECONDITION: Both arguments are non-empty (@/= EmptyNode@), closed (@Set.null (freeVars n)@),
+--   and ordered (@l < r@). Non-empty + closed justifies using 'nodeIdentity' as the memo key.
+intersectClosedMemo :: Node -> Node -> Node
+intersectClosedMemo = memo2ById nodeIdentity nodeIdentity (NameTag "intersectClosed") computeClosed
+  where
+    computeClosed :: Node -> Node -> Node
+    computeClosed (InternedNode nd1) (InternedNode nd2) =
+      lookupRefoldedMu (intersectInternedNodes intersectEdgeSameSymbol nd1 nd2)
+    -- Get as deep in the non-mu node as possible before switching to the mu-aware intersection
+    computeClosed l'@(InternedMu _) r'@(InternedNode nd2)
+      | internedNodeNumNestedMu nd2 == 0 = lookupRefoldedMu (intersect (unfoldOuterRec l') r')
+    computeClosed l'@(InternedNode nd1) r'@(InternedMu _)
+      | internedNodeNumNestedMu nd1 == 0 = lookupRefoldedMu (intersect l' (unfoldOuterRec r'))
+    computeClosed l' r' =
+      intersectOpen (emptyIntersectionDom, l', r')
+{-# NOINLINE intersectClosedMemo #-}
 
 ------ Intersection internals
 
@@ -412,29 +442,36 @@ emptyIntersectionDom :: IntersectionDom
 emptyIntersectionDom = ID Map.empty Set.empty
 
 intersectOpen :: (IntersectionDom, Node, Node) -> Node
-{-# NOINLINE intersectOpen #-}
-intersectOpen = memo (NameTag "intersectOpen") (\(dom, l, r) -> refold $ onNode dom l r)
+-- Rule out empty cases first
+-- This justifies the use of nodeIdentity (@i@, @j@) for the other cases
+intersectOpen (_, EmptyNode, _) = EmptyNode
+intersectOpen (_, _, EmptyNode) = EmptyNode
+
+intersectOpen (dom, l, r)
+  -- For closed terms, improve memoization performance by using the empty environment
+  | Set.null (freeVars l) && Set.null (freeVars r) && not (Map.null (idFree dom)) = intersect l r
+
+  -- Special case for self-intersection (equality check is cheap of course: just uses the interned 'Id')
+  | l == r && Set.null (freeVars l) = l
+
+  -- Always intersect nodes in the same order. This is important for two reasons:
+  --
+  -- 1. It will increase the probability of a cache hit (i.e., improve memoization)
+  -- 2. It will increase the probability of being able to use 'ieRecInt'
+  | l > r = intersectOpen (dom, r, l)
+
+  | otherwise = intersectOpenMemo (dom, l, r)
+{-# INLINE intersectOpen #-}
+
+-- | PRECONDITION: Neither @l@ nor @r@ is 'EmptyNode', and @l <= r@.
+--   Callers should go through 'intersectOpen'.
+intersectOpenMemo :: (IntersectionDom, Node, Node) -> Node
+{-# NOINLINE intersectOpenMemo #-}
+intersectOpenMemo = memo (NameTag "intersectOpen") (\(dom, l, r) -> lookupRefoldedMu $ onNode dom l r)
   where
     onNode :: IntersectionDom -> Node -> Node -> Node
     onNode !dom l r =
         case (l, r) of
-          -- Rule out empty cases first
-          -- This justifies the use of nodeIdentity (@i@, @j@) for the other cases
-          (EmptyNode, _) -> EmptyNode
-          (_, EmptyNode) -> EmptyNode
-
-          -- For closed terms, improve memoization performance by using the empty environment
-          _ | Set.null (freeVars l), Set.null (freeVars r), not (Map.null (idFree dom)) -> intersect l r
-
-          -- Special case for self-intersection (equality check is cheap of course: just uses the interned 'Id')
-          _ | l == r, Set.null (freeVars l) -> l
-
-          -- Always intersect nodes in the same order. This is important for two reasons:
-          --
-          -- 1. It will increase the probability of a cache hit (i.e., improve memoization)
-          -- 2. It will increase the probability of being able to use 'ieRecInt'
-          _ | l > r -> intersectOpen (dom, r, l)
-
           -- If we have seen this exact problem before, refer to enclosing Mu.
           _ | Set.member (IntersectId i j) (idRecInt dom) -> Rec (RecIntersect (IntersectId i j))
 
@@ -450,9 +487,9 @@ intersectOpen = memo (NameTag "intersectOpen") (\(dom, l, r) -> refold $ onNode 
 
           -- Finally, the real intersection work happens here
           (InternedNode l', InternedNode r') ->
-            mkNodePreSorted $ mergeJoinEdges (\e e' -> intersectOpenEdge (dom, e, e'))
-                                             (internedNodeEdges l')
-                                             (internedNodeEdges r')
+            intersectInternedNodes (\e e' -> intersectOpenEdge (dom, e, e')) l' r'
+
+          _ -> error "intersectOpenMemo: unexpected EmptyNode"
       where
         -- Node identities (should only be used (forced) if previously established the nodes are not empty)
         i, j :: Id
@@ -483,15 +520,24 @@ intersectOpen = memo (NameTag "intersectOpen") (\(dom, l, r) -> refold $ onNode 
           = n
 
 -- | Auxiliary to 'intersectOpen'.
+--   PRECONDITION: @edgeSymbol l == edgeSymbol r@.
 intersectOpenEdge :: (IntersectionDom, Edge, Edge) -> Edge
-{-# NOINLINE intersectOpenEdge #-}
-intersectOpenEdge = memo (NameTag "intersectOpenEdge") (\(dom, l, r) -> onEdge dom l r)
+intersectOpenEdge (dom, l, r)
+  | dom == emptyIntersectionDom = intersectEdgeSameSymbol l r
+  | l > r     = intersectOpenEdgeMemo (dom, r, l)
+  | otherwise = intersectOpenEdgeMemo (dom, l, r)
+{-# INLINE intersectOpenEdge #-}
+
+-- | PRECONDITION: @edgeSymbol l == edgeSymbol r@, @l <= r@, and @dom /= emptyIntersectionDom@.
+intersectOpenEdgeMemo :: (IntersectionDom, Edge, Edge) -> Edge
+{-# NOINLINE intersectOpenEdgeMemo #-}
+intersectOpenEdgeMemo = memo (NameTag "intersectOpenEdge") (\(dom, l, r) -> onEdge dom l r)
   where
     onEdge :: IntersectionDom -> Edge -> Edge -> Edge
     onEdge !dom l r =
-         mkEdge (edgeSymbol l)
-                (zipWith (\a b -> intersectOpen (dom, a, b)) (edgeChildren l) (edgeChildren r))
-                (edgeEcs l `combineEqConstraints` edgeEcs r)
+      mkEdge (edgeSymbol l)
+             (zipWith (\x y -> intersectOpen (dom, x, y)) (edgeChildren l) (edgeChildren r))
+             (edgeEcs l `combineEqConstraints` edgeEcs r)
 
 ------------
 ------ Union
