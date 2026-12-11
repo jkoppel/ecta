@@ -29,7 +29,6 @@ module Data.ECTA.Internal.ECTA.Type (
   , lookupRefoldedMu
   ) where
 
-import Data.Function ( on )
 import Data.Hashable ( Hashable(..) )
 import Data.List ( sort )
 import Data.Maybe ( fromMaybe )
@@ -129,6 +128,11 @@ instance Hashable IntersectId
 ----------------------------- Edges -----------------------------
 -----------------------------------------------------------------
 
+-- | An interned ECTA edge.
+--
+-- Ordering contract ('Ord'): edges are ordered by @(symbolId (edgeSymbol e), edgeId e)@,
+-- grouping edges with the same 'Symbol' into contiguous runs ordered by 'symbolId' with
+-- 'edgeId' as the unique tie-breaker.
 data Edge = InternedEdge { edgeId         :: !Id
                          , uninternedEdge :: !UninternedEdge
                          }
@@ -153,7 +157,10 @@ instance Eq Edge where
   (InternedEdge {edgeId = n1}) == (InternedEdge {edgeId = n2}) = n1 == n2
 
 instance Ord Edge where
-  compare = compare `on` edgeId
+  compare e1 e2 = case compare (symbolId (edgeSymbol e1)) (symbolId (edgeSymbol e2)) of
+                    EQ -> compare (edgeId e1) (edgeId e2)
+                    o  -> o
+  {-# INLINE compare #-}
 
 instance Hashable Edge where
   hashWithSalt s e = s `hashWithSalt` (edgeId e)
@@ -195,7 +202,8 @@ data InternedNode = MkInternedNode {
       -- | The 'Id' of the node itself
       internedNodeId :: {-# UNPACK #-} !Id
 
-      -- | All outgoing edges
+      -- | All outgoing edges, strictly ascending in 'Ord Edge' (grouped contiguously by
+      --   'symbolId', deduplicated, and non-empty).
     , internedNodeEdges :: ![Edge]
 
       -- | Maximum Mu nesting depth in the term

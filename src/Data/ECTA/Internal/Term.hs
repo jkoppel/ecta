@@ -2,6 +2,7 @@
 
 module Data.ECTA.Internal.Term (
     Symbol(.., Symbol)
+  , symbolId
 
   , Term(..)
   ) where
@@ -30,6 +31,10 @@ import Data.Text.Extended.Pretty
 
 data Symbol = Symbol' {-# UNPACK #-} !InternedText
   deriving ( Eq, Ord )
+
+symbolId :: Symbol -> Int
+symbolId (Symbol' t) = internedTextId t
+{-# INLINE symbolId #-}
 
 pattern Symbol :: Text -> Symbol
 pattern Symbol t <- Symbol' (OrigInterned.unintern -> t) where
