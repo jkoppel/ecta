@@ -32,6 +32,7 @@ module Data.ECTA.Internal.Paths (
 
   , EqConstraints(.., EqConstraints, EmptyConstraints, getEclasses)
   , eqConstraintsId
+  , ecsRequiredPaths
   , rawMkEqConstraints
   , unsafeGetEclasses
   , hasSubsumingMemberListBased
@@ -363,24 +364,26 @@ completedSubsumptionOrdering pec1 pec2
 ---------- Equality constraints
 --------------------------------
 
-data EqConstraints = EqConstraints' { ecsIdInternal :: {-# UNPACK #-} !Int
-                                    , ecsEclasses   :: ![PathEClass] -- ^ Must be sorted
+data EqConstraints = EqConstraints' { ecsIdInternal         :: {-# UNPACK #-} !Int
+                                    , ecsEclasses           :: ![PathEClass] -- ^ Must be sorted
+                                    , ecsSubsumptionOrdered :: [PathEClass]  -- ^ Lazily cached subsumption-ordered eclasses
+                                    , ecsRequiredPathsVal   :: [Path]        -- ^ Minimal non-trivial paths needed by requirePathList
                                     }
                    | EqContradiction
 
 instance Show EqConstraints where
   show EqContradiction = "EqContradiction"
-  show (EqConstraints' _ ecs) = "EqConstraints {getEclasses = " <> show ecs <> "}"
+  show (EqConstraints' _ ecs _ _) = "EqConstraints {getEclasses = " <> show ecs <> "}"
 
 eqConstraintsId :: EqConstraints -> Int
-eqConstraintsId EqContradiction      = 1
-eqConstraintsId (EqConstraints' i _) = i
+eqConstraintsId EqContradiction          = 1
+eqConstraintsId (EqConstraints' i _ _ _) = i
 {-# INLINE eqConstraintsId #-}
 
 instance Eq EqConstraints where
-  EqContradiction      == EqContradiction      = True
-  EqConstraints' i _   == EqConstraints' j _   = i == j
-  _                    == _                    = False
+  EqContradiction          == EqContradiction          = True
+  EqConstraints' i _ _ _   == EqConstraints' j _ _ _   = i == j
+  _                        == _                        = False
   {-# INLINE (==) #-}
 
 instance Ord EqConstraints where
@@ -393,10 +396,29 @@ instance Hashable EqConstraints where
   hashWithSalt s ec = s `hashWithSalt` eqConstraintsId ec
   {-# INLINE hashWithSalt #-}
 
+--------- Cached derived properties
+
+-- | Filter out length-0/1 paths (which are no-ops for requirePathList) and paths dominated by
+--   another path sharing the same prefix with a > last index.
+minimalRequiredPaths :: [PathEClass] -> [Path]
+minimalRequiredPaths pecs = filter (not . isDominated) nonTrivial
+  where
+    nonTrivial :: [Path]
+    nonTrivial = [p | pec <- pecs, p@(Path (_:_:_)) <- unPathEClass pec]
+
+    isDominated :: Path -> Bool
+    isDominated (Path xs) = any (\(Path ys) -> dominates ys xs) nonTrivial
+
+    -- | @dominates ys xs@ holds when @ys@ and @xs@ have the same length, same init, and @last ys > last xs@.
+    dominates :: [Int] -> [Int] -> Bool
+    dominates [y]    [x]    = y > x
+    dominates (y:ys) (x:xs) = y == x && dominates ys xs
+    dominates _      _      = False
+
 --------- Interning
 
 emptyConstraintsVal :: EqConstraints
-emptyConstraintsVal = EqConstraints' 0 []
+emptyConstraintsVal = EqConstraints' 0 [] [] []
 
 instance Interned EqConstraints where
   type Uninterned EqConstraints = [PathEClass]
@@ -404,7 +426,7 @@ instance Interned EqConstraints where
     deriving ( Eq, Generic )
 
   describe = DEqConstraints
-  identify i pecs = EqConstraints' (i + 2) pecs
+  identify i pecs = EqConstraints' (i + 2) pecs (sortBy completedSubsumptionOrdering pecs) (minimalRequiredPaths pecs)
   cache = ecsCache
 
 instance Hashable (Description EqConstraints)
@@ -418,7 +440,7 @@ internEqConstraints []   = emptyConstraintsVal
 internEqConstraints pecs = intern pecs
 
 pattern EqConstraints :: [PathEClass] -> EqConstraints
-pattern EqConstraints { getEclasses } <- EqConstraints' _ getEclasses where
+pattern EqConstraints { getEclasses } <- EqConstraints' _ getEclasses _ _ where
   EqConstraints pecs = internEqConstraints pecs
 
 {-# COMPLETE EqConstraints, EqContradiction #-}
@@ -432,8 +454,13 @@ instance Pretty EqConstraints where
 ecsGetPaths :: EqConstraints -> [[Path]]
 ecsGetPaths = map unPathEClass . getEclasses
 
+ecsRequiredPaths :: EqConstraints -> [Path]
+ecsRequiredPaths EqContradiction           = []
+ecsRequiredPaths (EqConstraints' _ _ _ ps) = ps
+{-# INLINE ecsRequiredPaths #-}
+
 pattern EmptyConstraints :: EqConstraints
-pattern EmptyConstraints <- EqConstraints' 0 _ where
+pattern EmptyConstraints <- EqConstraints' 0 _ _ _ where
   EmptyConstraints = emptyConstraintsVal
 
 unsafeGetEclasses :: EqConstraints -> [PathEClass]
@@ -537,10 +564,9 @@ constraintsImply ecs1            ecs2            = all (\cs -> any (isSubsequenc
 
 
 subsumptionOrderedEclasses :: EqConstraints -> Maybe [PathEClass]
-subsumptionOrderedEclasses ecs = case ecs of
-                                   EqContradiction    -> Nothing
-                                   EqConstraints pecs -> Just $ sortBy completedSubsumptionOrdering pecs
+subsumptionOrderedEclasses EqContradiction           = Nothing
+subsumptionOrderedEclasses (EqConstraints' _ _ os _) = Just os
 
 unsafeSubsumptionOrderedEclasses :: EqConstraints -> [PathEClass]
-unsafeSubsumptionOrderedEclasses (EqConstraints pecs) = sortBy completedSubsumptionOrdering pecs
-unsafeSubsumptionOrderedEclasses  EqContradiction     = error $ "unsafeSubsumptionOrderedEclasses: unexpected EqContradiction"
+unsafeSubsumptionOrderedEclasses (EqConstraints' _ _ os _) = os
+unsafeSubsumptionOrderedEclasses EqContradiction           = error $ "unsafeSubsumptionOrderedEclasses: unexpected EqContradiction"

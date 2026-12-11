@@ -571,8 +571,7 @@ reduceEqConstraints = go
       where
         eclasses = unsafeSubsumptionOrderedEclasses ecs
 
-        -- | TODO: Replace with a "requirePathTrie"
-        withNeededChildren = foldr requirePathList origNs (concatMap unPathEClass eclasses)
+        withNeededChildren = foldr requirePathList origNs (ecsRequiredPaths ecs)
 
         intersectList :: [Node] -> Node
         intersectList ns = foldr intersect (head ns) (tail ns)
