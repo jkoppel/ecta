@@ -53,7 +53,7 @@ import Control.Monad.State.Strict ( evalState, State, MonadState(..), modify' )
 import Data.Hashable ( hash, Hashable(..) )
 import qualified Data.HashMap.Strict as HashMap
 import qualified Data.IntSet as IntSet
-import Data.List ( inits, sort, tails )
+import Data.List ( inits, nub, sort, tails )
 import Data.Maybe ( catMaybes )
 import Data.Monoid ( Sum(..), First(..) )
 import Data.Semigroup ( Max(..) )
@@ -575,8 +575,24 @@ intersectOpenEdgeMemo = memo (NameTag "intersectOpenEdge") (\(dom, l, r) -> onEd
 
 union :: [Node] -> Node
 union ns = case filter (/= EmptyNode) ns of
-             []  -> EmptyNode
-             ns' -> Node (concat $ map nodeEdges ns')
+             [] -> EmptyNode
+             (n:rest)
+               | all (== n) rest -> n
+               | otherwise       ->
+                   let uniq = nub (n:rest)
+                   in case findSubsumingMu uniq of
+                        Just m  -> m
+                        Nothing -> lookupRefoldedMu (Node (concatMap nodeEdges uniq))
+  where
+    findSubsumingMu :: [Node] -> Maybe Node
+    findSubsumingMu xs = go xs
+      where
+        go :: [Node] -> Maybe Node
+        go [] = Nothing
+        go (m@(InternedMu _):ms)
+          | all (nodeSubsumes m) xs = Just m
+          | otherwise               = go ms
+        go (_:ms) = go ms
 
 ----------------------
 ------ Path operations
