@@ -143,8 +143,9 @@ onNormalNodes _ _          = mempty
 -----------------------
 
 unfoldOuterRec :: Node -> Node
-unfoldOuterRec n@(Mu x) = x n
-unfoldOuterRec _        = error "unfoldOuterRec: Must be called on a Mu node"
+unfoldOuterRec (InternedMu mu) = internedMuUnfolded mu
+unfoldOuterRec _               = error "unfoldOuterRec: Must be called on a Mu node"
+{-# INLINE unfoldOuterRec #-}
 
 nodeEdges :: Node -> [Edge]
 nodeEdges (Node es) = es
@@ -152,7 +153,12 @@ nodeEdges n@(Mu _)  = nodeEdges (unfoldOuterRec n)
 nodeEdges _         = []
 
 refold :: Node -> Node
-refold = memo (NameTag "refold") go
+refold n | numNestedMu n == 0 = n
+         | otherwise          = refoldMemo n
+{-# INLINE refold #-}
+
+refoldMemo :: Node -> Node
+refoldMemo = memo (NameTag "refold") go
   where
     go :: Node -> Node
     go n = if HashMap.null muNodeMap
@@ -166,6 +172,7 @@ refold = memo (NameTag "refold") go
         tryUnfold x = case HashMap.lookup x muNodeMap of
                         Just y  -> y
                         Nothing -> x
+{-# NOINLINE refoldMemo #-}
 
 unfoldBounded :: Int -> Node -> Node
 unfoldBounded 0 = mapNodes (\case Mu _ -> EmptyNode
