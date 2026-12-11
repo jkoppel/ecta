@@ -53,8 +53,8 @@ import Control.Monad.State.Strict ( evalState, State, MonadState(..), modify' )
 import Data.Hashable ( hash, Hashable(..) )
 import qualified Data.HashMap.Strict as HashMap
 import qualified Data.IntSet as IntSet
-import Data.List ( inits, sort, tails )
-import Data.Maybe ( catMaybes )
+import Data.List ( inits, nub, sort, tails )
+import Data.Maybe ( catMaybes, fromMaybe )
 import Data.Monoid ( Sum(..), First(..) )
 import Data.Semigroup ( Max(..) )
 import           Data.Map.Strict ( Map )
@@ -257,38 +257,134 @@ doIntersect n1@(Node es1) n2@(Node es2)
 doIntersect n1 n2 = error $ "doIntersect: Unexpected " <> show n1 <> " " <> show n2
 
 
-nodeDropRedundantEdges :: Node -> Node
-nodeDropRedundantEdges (Node es) = Node $ dropRedundantEdges es
-nodeDropRedundantEdges n         = n
+---------------
+--- Subsumption checking
+---------------
+
+-- | Zero-allocation subsumption check: True iff @e2 <= e1@ (i.e. @intersectEdgeSameSymbol e1 e2 == e2@).
+edgeSubsumes :: Edge -> Edge -> Bool
+edgeSubsumes e1 e2
+  | e1 == e2  = True
+  | otherwise = ecsSubsumes (edgeEcs e1) (edgeEcs e2)
+             && allChildrenSubsume (edgeChildren e1) (edgeChildren e2)
+  where
+    ecsSubsumes :: EqConstraints -> EqConstraints -> Bool
+    ecsSubsumes EmptyConstraints _                = True
+    ecsSubsumes _                EmptyConstraints = False
+    ecsSubsumes ec1              ec2
+      | ec1 == ec2 = True
+      | otherwise  = combineEqConstraints ec1 ec2 == ec2
+
+    allChildrenSubsume :: [Node] -> [Node] -> Bool
+    allChildrenSubsume []     []     = True
+    allChildrenSubsume (a:as) (b:bs) = nodeSubsumes a b && allChildrenSubsume as bs
+    allChildrenSubsume _      _      = False
+
+-- | True iff @n2 <= n1@ (i.e. @intersect n1 n2 == n2@), without constructing intersection nodes.
+nodeSubsumes :: Node -> Node -> Bool
+nodeSubsumes n1 n2
+  | n1 == n2        = True
+  | n2 == EmptyNode = True
+  | n1 == EmptyNode = False
+nodeSubsumes n1 n2
+  | Set.null (freeVars n1) && Set.null (freeVars n2) = nodeSubsumesClosed n1 n2
+  | otherwise                                        = computeSubsumes n1 n2
+
+nodeSubsumesClosed :: Node -> Node -> Bool
+nodeSubsumesClosed = memo2ById nodeIdentity nodeIdentity (NameTag "nodeSubsumes") computeSubsumes
+{-# NOINLINE nodeSubsumesClosed #-}
+
+computeSubsumes :: Node -> Node -> Bool
+computeSubsumes (InternedNode nd1) (InternedNode nd2) =
+  edgesSubsume (internedNodeEdges nd1) (internedNodeEdges nd2)
+  where
+    edgesSubsume :: [Edge] -> [Edge] -> Bool
+    edgesSubsume _  [] = True
+    edgesSubsume [] _  = False
+    edgesSubsume es1@(e1:_) es2@(e2:_) =
+      let !s1 = symbolId (edgeSymbol e1)
+          !s2 = symbolId (edgeSymbol e2)
+      in case compare s1 s2 of
+           GT -> False -- es1 lacks symbol s2
+           LT -> edgesSubsume (dropSym s1 es1) es2
+           EQ -> let (g1, r1) = spanSym s1 es1
+                     (g2, r2) = spanSym s2 es2
+                 in all (\y -> any (\x -> edgeSubsumes x y) g1) g2
+                 && edgesSubsume r1 r2
+
+    dropSym :: Int -> [Edge] -> [Edge]
+    dropSym !s (x:xs) | symbolId (edgeSymbol x) == s = dropSym s xs
+    dropSym _  xs = xs
+
+    spanSym :: Int -> [Edge] -> ([Edge], [Edge])
+    spanSym !s (x:xs) | symbolId (edgeSymbol x) == s = let (g, r) = spanSym s xs in (x:g, r)
+    spanSym _  xs = ([], xs)
+computeSubsumes m@(InternedMu _) r@(InternedNode _) =
+  nodeSubsumes (unfoldOuterRec m) r
+computeSubsumes a b =
+  intersect a b == b
+
+---------------
+--- Redundant edge elimination
+---------------
 
 data RuleOutRes = Keep | RuledOutBy Edge
 
-dropRedundantEdges :: [Edge] -> [Edge]
-dropRedundantEdges origEs = concatMap reduceCluster $ {- traceShow (map (\es -> (length es, edgeSymbol $ head es)) clusters, length $ concatMap reduceCluster clusters)-} clusters
+nodeDropRedundantEdges :: Node -> Node
+nodeDropRedundantEdges n@(InternedNode nd) =
+  let es = internedNodeEdges nd
+  in case es of
+       []  -> n
+       [_] -> n
+       _   -> let es' = dropRedundantEdgesSorted es
+              in if length es' == length es then n else mkNodePreSorted es'
+nodeDropRedundantEdges n = n
+
+-- | Drop redundant edges within a single same-symbol cluster.
+reduceEdgeCluster :: [Edge] -> [Edge]
+reduceEdgeCluster []     = []
+reduceEdgeCluster [x]    = [x]
+reduceEdgeCluster (e:xs) = case ruleOut e xs of
+                             (RuledOutBy e', xs') -> reduceEdgeCluster (e':xs')
+                             (Keep,          xs') -> e : reduceEdgeCluster xs'
   where
-    clusters = map (nubByIdSinglePass edgeId) $ clusterByHash (hash . edgeSymbol) origEs
-
-    reduceCluster :: [Edge] -> [Edge]
-    reduceCluster []     = []
-    reduceCluster (e:es) = case ruleOut e es of
-                             -- Optimization: If e' > e, likely to be greater than other things;
-                             -- move it to front and rule out more stuff next iteration.
-                             --
-                             -- No noticeable difference in overall wall clock time (7/2/21),
-                             -- but a few % reduction in calls to intersectEdgeSameSymbol
-                             (RuledOutBy e', es') -> reduceCluster (e':es')
-                             (Keep, es') -> e : reduceCluster es'
-
     ruleOut :: Edge -> [Edge] -> (RuleOutRes, [Edge])
     ruleOut _ []     = (Keep, [])
-    ruleOut e (x:xs) = let e' = intersectEdgeSameSymbol e x in
-                       if e' == x then
-                         ruleOut e xs
-                       else if e' == e then
-                         (RuledOutBy x, xs)
-                       else
-                         let (res, notRuledOut) = ruleOut e xs
-                         in (res, x : notRuledOut)
+    ruleOut e' (x:rest)
+      | edgeSubsumes e' x = ruleOut e' rest
+      | edgeSubsumes x e' = (RuledOutBy x, rest)
+      | otherwise         = let (res, notRuledOut) = ruleOut e' rest
+                            in (res, x : notRuledOut)
+
+nubSorted :: Eq a => [a] -> [a]
+nubSorted []  = []
+nubSorted [x] = [x]
+nubSorted (x:y:zs) | x == y    = nubSorted (y:zs)
+                   | otherwise = x : nubSorted (y:zs)
+
+-- | Drop redundant edges from a list already sorted by @(symbolId, edgeId)@ and deduplicated.
+dropRedundantEdgesSorted :: [Edge] -> [Edge]
+dropRedundantEdgesSorted [] = []
+dropRedundantEdgesSorted [e] = [e]
+dropRedundantEdgesSorted es@(e0:_) =
+  let !s = symbolId (edgeSymbol e0)
+      (grp, rest) = spanSym s es
+  in case grp of
+       [_] -> grp ++ dropRedundantEdgesSorted rest
+       _   -> reduceEdgeCluster grp ++ dropRedundantEdgesSorted rest
+  where
+    spanSym :: Int -> [Edge] -> ([Edge], [Edge])
+    spanSym !sym (x:xs) | symbolId (edgeSymbol x) == sym = let (g, r) = spanSym sym xs in (x:g, r)
+    spanSym _    xs = ([], xs)
+
+dropRedundantEdges :: [Edge] -> [Edge]
+dropRedundantEdges []  = []
+dropRedundantEdges [e] = [e]
+dropRedundantEdges origEs = dropRedundantEdgesSorted (nubSorted (sort origEs))
+
+---------------
+--- Edge intersection
+---------------
 
 -- | Linear merge-join over two edge lists sorted by @symbolId . edgeSymbol@,
 --   deduplicating and dropping redundant edges per symbol group before interning the Node.
@@ -300,7 +396,7 @@ mergeJoinEdges f = mergeJoinGroups (symbolId . edgeSymbol) joinGroup
       case [r | x <- g1, y <- g2, let !r = f x y, not (any (== EmptyNode) (edgeChildren r))] of
         []  -> []
         [x] -> [x]
-        xs  -> sort (dropRedundantEdges xs)
+        xs  -> reduceEdgeCluster (nubSorted (sort xs))
 
 intersectEdge :: Edge -> Edge -> Maybe Edge
 intersectEdge e1 e2
@@ -329,7 +425,32 @@ intersectEdgeSameSymbolMemo = memo2ById edgeId edgeId (NameTag "intersectEdgeSam
 ------------
 
 intersect :: Node -> Node -> Node
-intersect l r = intersectOpen (emptyIntersectionDom, l, r)
+intersect EmptyNode _ = EmptyNode
+intersect _ EmptyNode = EmptyNode
+intersect l r
+  | l == r    = l
+  | l > r     = intersect r l
+  | Set.null (freeVars l) && Set.null (freeVars r) = intersectClosedMemo l r
+  | otherwise = intersectOpen (emptyIntersectionDom, l, r)
+
+------ Closed-term fast path
+
+intersectClosedMemo :: Node -> Node -> Node
+intersectClosedMemo = memo2ById nodeIdentity nodeIdentity (NameTag "intersectClosed") computeClosed
+  where
+    computeClosed :: Node -> Node -> Node
+    computeClosed (InternedNode nd1) (InternedNode nd2) =
+      let joined = mergeJoinEdges intersectEdgeSameSymbol
+                                  (internedNodeEdges nd1)
+                                  (internedNodeEdges nd2)
+      in lookupRefoldedMu (mkNodePreSorted joined)
+    computeClosed l'@(InternedMu mu1) r'@(InternedNode nd2)
+      | internedNodeNumNestedMu nd2 == 0 || internedMuIsSimple mu1 = lookupRefoldedMu (intersect (unfoldOuterRec l') r')
+    computeClosed l'@(InternedNode nd1) r'@(InternedMu mu2)
+      | internedNodeNumNestedMu nd1 == 0 || internedMuIsSimple mu2 = lookupRefoldedMu (intersect l' (unfoldOuterRec r'))
+    computeClosed l' r' =
+      intersectOpen (emptyIntersectionDom, l', r')
+{-# NOINLINE intersectClosedMemo #-}
 
 ------ Intersection internals
 
@@ -356,28 +477,32 @@ emptyIntersectionDom :: IntersectionDom
 emptyIntersectionDom = ID Map.empty Set.empty
 
 intersectOpen :: (IntersectionDom, Node, Node) -> Node
-{-# NOINLINE intersectOpen #-}
-intersectOpen = memo (NameTag "intersectOpen") (\(dom, l, r) -> refold $ onNode dom l r)
+-- Rule out empty cases first
+-- This justifies the use of nodeIdentity (@i@, @j@) for the other cases
+intersectOpen (_, EmptyNode, _) = EmptyNode
+intersectOpen (_, _, EmptyNode) = EmptyNode
+intersectOpen (dom, l, r)
+  -- For closed terms, improve memoization performance by using the empty environment
+  | Set.null (freeVars l) && Set.null (freeVars r) && not (Map.null (idFree dom)) = intersect l r
+  -- Special case for self-intersection (equality check is cheap of course: just uses the interned 'Id')
+  | l == r && Set.null (freeVars l) = l
+  -- Always intersect nodes in the same order. This is important for two reasons:
+  --
+  -- 1. It will increase the probability of a cache hit (i.e., improve memoization)
+  -- 2. It will increase the probability of being able to use 'ieRecInt'
+  | l > r = intersectOpen (dom, r, l)
+  | otherwise = intersectOpenMemo (dom, l, r)
+{-# INLINE intersectOpen #-}
+
+intersectOpenMemo :: (IntersectionDom, Node, Node) -> Node
+{-# NOINLINE intersectOpenMemo #-}
+intersectOpenMemo = memo (NameTag "intersectOpen") (\(dom, l, r) -> lookupRefoldedMu $ onNode dom l r)
   where
     onNode :: IntersectionDom -> Node -> Node -> Node
     onNode !dom l r =
         case (l, r) of
-          -- Rule out empty cases first
-          -- This justifies the use of nodeIdentity (@i@, @j@) for the other cases
           (EmptyNode, _) -> EmptyNode
           (_, EmptyNode) -> EmptyNode
-
-          -- For closed terms, improve memoization performance by using the empty environment
-          _ | Set.null (freeVars l), Set.null (freeVars r), not (Map.null (idFree dom)) -> intersect l r
-
-          -- Special case for self-intersection (equality check is cheap of course: just uses the interned 'Id')
-          _ | l == r, Set.null (freeVars l) -> l
-
-          -- Always intersect nodes in the same order. This is important for two reasons:
-          --
-          -- 1. It will increase the probability of a cache hit (i.e., improve memoization)
-          -- 2. It will increase the probability of being able to use 'ieRecInt'
-          _ | l > r -> intersectOpen (dom, r, l)
 
           -- If we have seen this exact problem before, refer to enclosing Mu.
           _ | Set.member (IntersectId i j) (idRecInt dom) -> Rec (RecIntersect (IntersectId i j))
@@ -428,14 +553,21 @@ intersectOpen = memo (NameTag "intersectOpen") (\(dom, l, r) -> refold $ onNode 
 
 -- | Auxiliary to 'intersectOpen'.
 intersectOpenEdge :: (IntersectionDom, Edge, Edge) -> Edge
-{-# NOINLINE intersectOpenEdge #-}
-intersectOpenEdge = memo (NameTag "intersectOpenEdge") (\(dom, l, r) -> onEdge dom l r)
+intersectOpenEdge (dom, l, r)
+  | Map.null (idFree dom) && Set.null (idRecInt dom) = intersectEdgeSameSymbol l r
+  | l > r     = intersectOpenEdgeMemo (dom, r, l)
+  | otherwise = intersectOpenEdgeMemo (dom, l, r)
+{-# INLINE intersectOpenEdge #-}
+
+intersectOpenEdgeMemo :: (IntersectionDom, Edge, Edge) -> Edge
+{-# NOINLINE intersectOpenEdgeMemo #-}
+intersectOpenEdgeMemo = memo (NameTag "intersectOpenEdge") (\(dom, l, r) -> onEdge dom l r)
   where
     onEdge :: IntersectionDom -> Edge -> Edge -> Edge
     onEdge !dom l r =
-         mkEdge (edgeSymbol l)
-                (zipWith (\a b -> intersectOpen (dom, a, b)) (edgeChildren l) (edgeChildren r))
-                (edgeEcs l `combineEqConstraints` edgeEcs r)
+      mkEdge (edgeSymbol l)
+             (zipWith (\x y -> intersectOpen (dom, x, y)) (edgeChildren l) (edgeChildren r))
+             (edgeEcs l `combineEqConstraints` edgeEcs r)
 
 ------------
 ------ Union
@@ -443,37 +575,106 @@ intersectOpenEdge = memo (NameTag "intersectOpenEdge") (\(dom, l, r) -> onEdge d
 
 union :: [Node] -> Node
 union ns = case filter (/= EmptyNode) ns of
-             []  -> EmptyNode
-             ns' -> Node (concat $ map nodeEdges ns')
+             [] -> EmptyNode
+             (n:rest)
+               | all (== n) rest -> n
+               | otherwise       ->
+                   let uniq = nub (n:rest)
+                   in case findSubsumingMu uniq of
+                        Just m  -> m
+                        Nothing -> lookupRefoldedMu (Node (concatMap nodeEdges uniq))
+  where
+    findSubsumingMu :: [Node] -> Maybe Node
+    findSubsumingMu xs = go xs
+      where
+        go :: [Node] -> Maybe Node
+        go [] = Nothing
+        go (m@(InternedMu _):ms)
+          | all (nodeSubsumes m) xs = Just m
+          | otherwise               = go ms
+        go (_:ms) = go ms
 
 ----------------------
 ------ Path operations
 ----------------------
 
+---------------
+--- Sharing-preserving helpers
+---------------
+
+-- | Modify list at index @p@ without rebuilding the list if the element did not change.
+modifyAtMaybe :: forall a. Eq a => Int -> (a -> a) -> [a] -> Maybe [a]
+modifyAtMaybe !p f = go p
+  where
+    go :: Int -> [a] -> Maybe [a]
+    go _ []     = Nothing
+    go 0 (x:xs) = let !x' = f x
+                  in if x' == x then Nothing else Just (x' : xs)
+    go k (x:xs) = case go (k - 1) xs of
+                    Nothing  -> Nothing
+                    Just xs' -> Just (x : xs')
+
+modifyAt :: Eq a => Int -> (a -> a) -> [a] -> [a]
+modifyAt p f xs = fromMaybe xs (modifyAtMaybe p f xs)
+
+modifyEdgeChild :: Int -> (Node -> Node) -> Edge -> Edge
+modifyEdgeChild p f e = case modifyAtMaybe p f (edgeChildren e) of
+                          Nothing  -> e
+                          Just cs' -> setChildren e cs'
+
+---------------
+--- Requiring paths
+---------------
+
 requirePath :: Path -> Node -> Node
-requirePath EmptyPath       n         = n
-requirePath _               EmptyNode = EmptyNode
-requirePath p               n@(Mu _)  = requirePath p (unfoldOuterRec n)
-requirePath (ConsPath p ps) (Node es) = Node $ map (\e -> setChildren e (requirePathList (ConsPath p ps) (edgeChildren e)))
-                                             $ filter (\e -> length (edgeChildren e) > p)
-                                                      es
-requirePath _               (Rec _)   = error "requirePath: unexpected Rec"
+requirePath EmptyPath       n                = n
+requirePath _               EmptyNode        = EmptyNode
+requirePath p               n@(InternedMu _) = requirePath p (unfoldOuterRec n)
+requirePath path'@(ConsPath _ _) n@(InternedNode _) = requirePathMemo path' n
+requirePath _               (Rec _)          = error "requirePath: unexpected Rec"
+
+requirePathMemo :: Path -> Node -> Node
+requirePathMemo = memo2 (NameTag "requirePath") goPath
+  where
+    goPath :: Path -> Node -> Node
+    goPath (ConsPath p ps) n@(InternedNode _) =
+      modifyNode n $ map (modifyEdgeChild p (requirePath ps))
+                   . filter (\e -> length (edgeChildren e) > p)
+    goPath _ n = n
+{-# NOINLINE requirePathMemo #-}
 
 requirePathList :: Path -> [Node] -> [Node]
 requirePathList EmptyPath       ns = ns
-requirePathList (ConsPath p ps) ns = ns & ix p %~ requirePath ps
+requirePathList (ConsPath p ps) ns = modifyAt p (requirePath ps) ns
+
+---------------
+--- Single-step path lookup
+---------------
+
+getPathStep :: Int -> Node -> Node
+getPathStep _ EmptyNode        = EmptyNode
+getPathStep i n@(InternedMu _) = getPathStep i (unfoldOuterRec n)
+getPathStep i n@(InternedNode _) = getPathStepMemo i n
+getPathStep i n = error $ "getPathStep: unexpected node " <> show n <> " at index " <> show i
+
+getPathStepMemo :: Int -> Node -> Node
+getPathStepMemo = memo2ById id nodeIdentity (NameTag "getPathStep") go
+  where
+    go :: Int -> Node -> Node
+    go i (InternedNode nd) = union (catMaybes [edgeChildren e ^? ix i | e <- internedNodeEdges nd])
+    go _ n                 = n
+{-# NOINLINE getPathStepMemo #-}
+
+---------------
+--- Pathable instances
+---------------
 
 instance Pathable Node Node where
   type Emptyable Node = Node
 
   getPath _                EmptyNode = EmptyNode
   getPath EmptyPath        n         = n
-  getPath p                n@(Mu _)  = getPath p (unfoldOuterRec n)
-  getPath (ConsPath p ps) (Node es)  = union $ map (getPath ps) (catMaybes (map goEdge es))
-    where
-      goEdge :: Edge -> Maybe Node
-      goEdge (Edge _ ns) = ns ^? ix p
-  getPath p                n         = error $ "getPath: unexpected path " <> show p <> " for node " <> show n
+  getPath (ConsPath p ps)  n         = getPath ps (getPathStep p n)
 
   getAllAtPath _               EmptyNode = []
   getAllAtPath EmptyPath       n         = [n]
@@ -487,10 +688,7 @@ instance Pathable Node Node where
   modifyAtPath f EmptyPath       n         = f n
   modifyAtPath _ _               EmptyNode = EmptyNode
   modifyAtPath f p               n@(Mu _)  = modifyAtPath f p (unfoldOuterRec n)
-  modifyAtPath f (ConsPath p ps) (Node es) = Node (map goEdge es)
-    where
-      goEdge :: Edge -> Edge
-      goEdge e = setChildren e (edgeChildren e & ix p %~ modifyAtPath f ps)
+  modifyAtPath f (ConsPath p ps) n@(Node _) = modifyNode n (map (modifyEdgeChild p (modifyAtPath f ps)))
   modifyAtPath _ p               n         = error $ "modifyAtPath: unexpected path " <> show p <> " for node " <> show n
 
 instance Pathable [Node] Node where
@@ -507,7 +705,7 @@ instance Pathable [Node] Node where
                                       Just n  -> getAllAtPath ps n
 
   modifyAtPath _ EmptyPath       ns = ns
-  modifyAtPath f (ConsPath p ps) ns = ns & ix p %~ modifyAtPath f ps
+  modifyAtPath f (ConsPath p ps) ns = modifyAt p (modifyAtPath f ps) ns
 
 
 
@@ -525,21 +723,76 @@ withoutRedundantEdges n = mapNodes dropReds n
 --- Reducing Equality Constraints
 ---------------
 
+------ Top-level partial reduction
+
 reducePartially :: Node -> Node
 reducePartially = reducePartially' EmptyConstraints
 
 reducePartially' :: EqConstraints -> Node -> Node
-reducePartially' = memo2 (NameTag "reducePartially'") go
+reducePartially' EqContradiction _ = EmptyNode
+reducePartially' _ EmptyNode       = EmptyNode
+reducePartially' _ n@(InternedMu _) = n
+reducePartially' inheritedEcs n@(InternedNode _) = reducePartiallyMemo inheritedEcs n
+reducePartially' _ (Rec _) = error "reducePartially: unexpected Rec"
+
+reducePartiallyMemo :: EqConstraints -> Node -> Node
+reducePartiallyMemo = memo2ById eqConstraintsId nodeIdentity (NameTag "reducePartially'") go
   where
     go :: EqConstraints -> Node -> Node
-    go _            EmptyNode  = EmptyNode
-    go _            (Mu n)     = Mu n
-    go inheritedEcs n@(Node _) = modifyNode n $ \es -> map (reduceChildren inheritedEcs)
-                                                       $ map (reduceEdgeIntersection inheritedEcs) es
-    go _            (Rec _)    = error "reducePartially: unexpected Rec"
+    go ecs node@(Node _) =
+      let !n' = modifyNode node $ \es -> map (reduceEdge ecs) es
+      in if n' == node then node else nodeDropRedundantEdges n'
+    go _   _             = error "reducePartially: unexpected non-Node"
 
-    reduceChildren :: EqConstraints -> Edge -> Edge
-    reduceChildren inheritedEcs e = setChildren e $ reduceWithInheritedEcs (inheritedEcs `combineEqConstraints` edgeEcs e) (edgeChildren e)
+    reduceEdge :: EqConstraints -> Edge -> Edge
+    reduceEdge ecs e =
+      let !e1 = reduceEdgeIntersection ecs e
+      in if e1 == emptyEdge then emptyEdge
+         else reduceChildrenSeq ecs e1
+
+    reduceChildrenSeq :: EqConstraints -> Edge -> Edge
+    reduceChildrenSeq ecs e
+      | e == emptyEdge = emptyEdge
+      | edgeEcs e == EmptyConstraints =
+          let cs  = edgeChildren e
+              cs' = reduceWithInheritedEcs ecs cs
+          in if cs' == cs then e
+             else if any (== EmptyNode) cs' then emptyEdge
+             else setChildren e cs'
+      | otherwise =
+          let !combinedEcs = ecs `combineEqConstraints` edgeEcs e
+          in if constraintsAreContradictory combinedEcs then emptyEdge
+             else
+               let cs0 = edgeChildren e
+                   !n  = length cs0
+               in case goChild 0 n combinedEcs cs0 of
+                    Nothing  -> emptyEdge
+                    Just cs' -> if cs' == cs0 then e else setChildren e cs'
+      where
+        goChild :: Int -> Int -> EqConstraints -> [Node] -> Maybe [Node]
+        goChild !i !n !combEcs !cs
+          | i >= n    = Just cs
+          | otherwise =
+              let !c = cs !! i
+                  !childEcs = eqConstraintsDescend combEcs i
+                  !c' = reducePartially' childEcs c
+              in if c' == EmptyNode then
+                   Nothing
+                 else if c' == c then
+                   goChild (i + 1) n combEcs cs
+                 else
+                   let cs1 = replaceAt i c' cs
+                       -- Immediately propagate tightenings from child i to affected eclasses!
+                       cs2 = reduceEqConstraintsForChild (edgeEcs e) i cs1
+                   in if any (== EmptyNode) cs2 then
+                        Nothing
+                      else
+                        goChild (i + 1) n combEcs cs2
+
+        replaceAt :: Int -> Node -> [Node] -> [Node]
+        replaceAt !0 v (_:xs) = v : xs
+        replaceAt !k v (x:xs) = x : replaceAt (k - 1) v xs
+        replaceAt _  _ []     = []
 
     -- | Reduce children with inherited constraints
     --
@@ -564,19 +817,81 @@ reducePartially' = memo2 (NameTag "reducePartially'") go
     --
     -- TODO: this approach does not solve all cases of cycles. See the test case `loop2` in `src/Application/TermSearch/Utils.hs`.
     reduceWithInheritedEcs :: EqConstraints -> [Node] -> [Node]
-    reduceWithInheritedEcs EqContradiction children = map (const EmptyNode) children
-    reduceWithInheritedEcs inheritedEcs    children = zipWith (\i -> reducePartially' (eqConstraintsDescend inheritedEcs i)) [0..] children
+    reduceWithInheritedEcs EqContradiction  children = map (const EmptyNode) children
+    reduceWithInheritedEcs EmptyConstraints children = map (reducePartially' EmptyConstraints) children
+    reduceWithInheritedEcs ecs              children = zipWith (\i -> reducePartially' (eqConstraintsDescend ecs i)) [0..] children
+{-# NOINLINE reducePartiallyMemo #-}
 
-{-# NOINLINE reducePartially' #-}
+------ Edge constraint intersection
 
 reduceEdgeIntersection :: EqConstraints -> Edge -> Edge
-reduceEdgeIntersection = memo2 (NameTag "reduceEdgeIntersection") go
+reduceEdgeIntersection EqContradiction _ = emptyEdge
+reduceEdgeIntersection _ e | edgeEcs e == EmptyConstraints = e
+reduceEdgeIntersection ecs e = reduceEdgeIntersectionMemo ecs e
+{-# INLINE reduceEdgeIntersection #-}
+
+reduceEdgeIntersectionMemo :: EqConstraints -> Edge -> Edge
+reduceEdgeIntersectionMemo = memo2ById eqConstraintsId edgeId (NameTag "reduceEdgeIntersection") go
   where
-   go :: EqConstraints -> Edge -> Edge
-   go ecs e = mkEdge (edgeSymbol e)
-                     (reduceEqConstraints (edgeEcs e) ecs (edgeChildren e))
-                     (edgeEcs e)
-{-# NOINLINE reduceEdgeIntersection #-}
+    go :: EqConstraints -> Edge -> Edge
+    go ecs e = mkEdge (edgeSymbol e)
+                      (reduceEqConstraints (edgeEcs e) ecs (edgeChildren e))
+                      (edgeEcs e)
+{-# NOINLINE reduceEdgeIntersectionMemo #-}
+
+------ Path e-class reduction
+
+reduceEqConstraintsForChild :: EqConstraints -> Int -> [Node] -> [Node]
+reduceEqConstraintsForChild ecs !changedIdx origNs =
+  let eclasses = unsafeSubsumptionOrderedEclasses ecs
+      relevant = filter (\pec -> not (isEmptyPathTrie (pathTrieDescend (getPathTrie pec) changedIdx))) eclasses
+  in if null relevant then origNs
+     else propagateEmptyNodes $ foldr reduceEClassFast origNs relevant
+  where
+    propagateEmptyNodes :: [Node] -> [Node]
+    propagateEmptyNodes ns = if EmptyNode `elem` ns then map (const EmptyNode) ns else ns
+
+reduceEClassFast :: PathEClass -> [Node] -> [Node]
+reduceEClassFast pec ns
+  | any (== EmptyNode) ns = ns
+  | otherwise =
+      case unPathEClass pec of
+        [p1, p2] ->
+          let !a1 = getPath p1 ns
+              !a2 = getPath p2 ns
+          in if a1 == EmptyNode || a2 == EmptyNode then
+               map (const EmptyNode) ns
+             else if a1 == a2 then
+               ns
+             else
+               let ns1 = if nodeSubsumes a1 a2 then ns else modifyAtPath (intersect a1) p2 ns
+               in if any (== EmptyNode) ns1 then map (const EmptyNode) ns1
+                  else if nodeSubsumes a2 a1 then ns1 else modifyAtPath (intersect a2) p1 ns1
+        ps ->
+          let atPs = map (`getPath` ns) ps
+          in if any (== EmptyNode) atPs then
+               map (const EmptyNode) ns
+             else
+               let targets = map intersectList (dropOnes atPs)
+               in applyTargets ns (reverse ps) (reverse atPs) (reverse targets)
+  where
+    intersectList :: [Node] -> Node
+    intersectList xs = foldr intersect (head xs) (tail xs)
+
+    -- | dropOnes [1,2,3,4] = [[2,3,4], [1,3,4], [1,2,4], [1,2,3]]
+    dropOnes :: [a] -> [[a]]
+    dropOnes xs = zipWith (++) (inits xs) (tail $ tails xs)
+
+    applyTargets :: [Node] -> [Path] -> [Node] -> [Node] -> [Node]
+    applyTargets ns' []     []     []     = ns'
+    applyTargets ns' (p:ps) (a:as) (t:ts)
+      | t == EmptyNode   = map (const EmptyNode) ns'
+      | nodeSubsumes t a = applyTargets ns' ps as ts
+      | otherwise        =
+          let ns'' = modifyAtPath (intersect t) p ns'
+          in if any (== EmptyNode) ns'' then map (const EmptyNode) ns''
+             else applyTargets ns'' ps as ts
+    applyTargets ns' _ _ _ = ns'
 
 reduceEqConstraints :: EqConstraints -> EqConstraints -> [Node] -> [Node]
 reduceEqConstraints = go
@@ -587,34 +902,12 @@ reduceEqConstraints = go
     go :: EqConstraints -> EqConstraints -> [Node] -> [Node]
     go ecs inheritedEcs origNs
       | constraintsAreContradictory (ecs `combineEqConstraints` inheritedEcs) = map (const EmptyNode) origNs
-      | otherwise                                                             = propagateEmptyNodes $ foldr reduceEClass withNeededChildren eclasses
+      | otherwise                                                             = propagateEmptyNodes $ foldr reduceEClassFast withNeededChildren eclasses
       where
         eclasses = unsafeSubsumptionOrderedEclasses ecs
 
+        -- | TODO: Replace with a "requirePathTrie"
         withNeededChildren = foldr requirePathList origNs (ecsRequiredPaths ecs)
-
-        intersectList :: [Node] -> Node
-        intersectList ns = foldr intersect (head ns) (tail ns)
-
-        _atPaths :: [Node] -> [Path] -> [Node]
-        _atPaths ns ps = map (\p -> getPath p ns) ps
-
-        reduceEClass :: PathEClass -> [Node] -> [Node]
-        reduceEClass pec ns = foldr (\(p, nsRestIntersected) ns' -> modifyAtPath (intersect nsRestIntersected) p ns')
-                                    ns
-                                    (zip ps (toIntersect ns ps))
-          where
-            ps = unPathEClass pec
-
-        toIntersect :: [Node] -> [Path] -> [Node]
-        --toIntersect ns ps = replicate (length ps) $ intersectList $ map (nodeDropRedundantEdges . flip getPath ns) ps
-        --toIntersect ns ps = map intersectList $ dropOnes $ map (nodeDropRedundantEdges . flip getPath ns) ps
-        --toIntersect ns ps = replicate (length ps) $ intersectList $ map (flip getPath ns) ps
-        toIntersect ns ps = map intersectList $ dropOnes $ map (`getPath` ns) ps
-
-        -- | dropOnes [1,2,3,4] = [[2,3,4], [1,3,4], [1,2,4], [1,2,3]]
-        dropOnes :: [a] -> [[a]]
-        dropOnes xs = zipWith (++) (inits xs) (tail $ tails xs)
 
 ---------------
 --- Debugging

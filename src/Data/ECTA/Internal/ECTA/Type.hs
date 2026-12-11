@@ -191,6 +191,10 @@ data InternedMu = MkInternedMu {
 
       -- | Lazily cached one-step unfolding: @substFree (RecInt internedMuId) this internedMuBody@
     , internedMuUnfolded :: Node
+
+      -- | True iff @internedMuBody@ is a depth-1 @InternedNode@ whose edge children are all either
+      --   @Rec (RecInt internedMuId)@ or have @numNestedMu == 0@ (e.g. @tau@).
+    , internedMuIsSimple :: !Bool
     }
 
 instance Show InternedMu where
@@ -362,6 +366,12 @@ instance Interned Node where
   identify i (UninternedMu n)    = res
     where
       body = n (RecInt i)
+      isSimple = case body of
+                   InternedNode nd ->
+                     all (\e -> all (\c -> c == Rec (RecInt i) || (numNestedMu c == 0 && Set.null (freeVars c)))
+                                    (edgeChildren e))
+                         (internedNodeEdges nd)
+                   _ -> False
       res  = InternedMu $ MkInternedMu {
         internedMuId       = i
       , internedMuBody     = body
@@ -388,6 +398,7 @@ instance Interned Node where
         -- QED.
       , internedMuShape    = shape n
       , internedMuUnfolded = registerUnfoldedMu res (substFree (RecInt i) res body)
+      , internedMuIsSimple = isSimple
       }
 
   cache = nodeCache
