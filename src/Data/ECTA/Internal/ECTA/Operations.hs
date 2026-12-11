@@ -723,21 +723,35 @@ withoutRedundantEdges n = mapNodes dropReds n
 --- Reducing Equality Constraints
 ---------------
 
+------ Top-level partial reduction
+
 reducePartially :: Node -> Node
 reducePartially = reducePartially' EmptyConstraints
 
 reducePartially' :: EqConstraints -> Node -> Node
-reducePartially' = memo2 (NameTag "reducePartially'") go
+reducePartially' EqContradiction _ = EmptyNode
+reducePartially' _ EmptyNode       = EmptyNode
+reducePartially' _ n@(InternedMu _) = n
+reducePartially' inheritedEcs n@(InternedNode _) = reducePartiallyMemo inheritedEcs n
+reducePartially' _ (Rec _) = error "reducePartially: unexpected Rec"
+
+reducePartiallyMemo :: EqConstraints -> Node -> Node
+reducePartiallyMemo = memo2ById eqConstraintsId nodeIdentity (NameTag "reducePartially'") go
   where
     go :: EqConstraints -> Node -> Node
-    go _            EmptyNode  = EmptyNode
-    go _            (Mu n)     = Mu n
-    go inheritedEcs n@(Node _) = modifyNode n $ \es -> map (reduceChildren inheritedEcs)
-                                                       $ map (reduceEdgeIntersection inheritedEcs) es
-    go _            (Rec _)    = error "reducePartially: unexpected Rec"
+    go ecs node@(Node _) = modifyNode node $ \es -> map (reduceChildren ecs)
+                                                  $ map (reduceEdgeIntersection ecs) es
+    go _   _             = error "reducePartially: unexpected non-Node"
 
     reduceChildren :: EqConstraints -> Edge -> Edge
-    reduceChildren inheritedEcs e = setChildren e $ reduceWithInheritedEcs (inheritedEcs `combineEqConstraints` edgeEcs e) (edgeChildren e)
+    reduceChildren ecs e
+      | e == emptyEdge = emptyEdge
+      | otherwise      =
+          let cs  = edgeChildren e
+              cs' = reduceWithInheritedEcs (ecs `combineEqConstraints` edgeEcs e) cs
+          in if cs' == cs then e
+             else if any (== EmptyNode) cs' then emptyEdge
+             else setChildren e cs'
 
     -- | Reduce children with inherited constraints
     --
@@ -762,19 +776,71 @@ reducePartially' = memo2 (NameTag "reducePartially'") go
     --
     -- TODO: this approach does not solve all cases of cycles. See the test case `loop2` in `src/Application/TermSearch/Utils.hs`.
     reduceWithInheritedEcs :: EqConstraints -> [Node] -> [Node]
-    reduceWithInheritedEcs EqContradiction children = map (const EmptyNode) children
-    reduceWithInheritedEcs inheritedEcs    children = zipWith (\i -> reducePartially' (eqConstraintsDescend inheritedEcs i)) [0..] children
+    reduceWithInheritedEcs EqContradiction  children = map (const EmptyNode) children
+    reduceWithInheritedEcs EmptyConstraints children = map (reducePartially' EmptyConstraints) children
+    reduceWithInheritedEcs ecs              children = zipWith (\i -> reducePartially' (eqConstraintsDescend ecs i)) [0..] children
+{-# NOINLINE reducePartiallyMemo #-}
 
-{-# NOINLINE reducePartially' #-}
+------ Edge constraint intersection
 
 reduceEdgeIntersection :: EqConstraints -> Edge -> Edge
-reduceEdgeIntersection = memo2 (NameTag "reduceEdgeIntersection") go
+reduceEdgeIntersection EqContradiction _ = emptyEdge
+reduceEdgeIntersection _ e | edgeEcs e == EmptyConstraints = e
+reduceEdgeIntersection ecs e = reduceEdgeIntersectionMemo ecs e
+{-# INLINE reduceEdgeIntersection #-}
+
+reduceEdgeIntersectionMemo :: EqConstraints -> Edge -> Edge
+reduceEdgeIntersectionMemo = memo2ById eqConstraintsId edgeId (NameTag "reduceEdgeIntersection") go
   where
-   go :: EqConstraints -> Edge -> Edge
-   go ecs e = mkEdge (edgeSymbol e)
-                     (reduceEqConstraints (edgeEcs e) ecs (edgeChildren e))
-                     (edgeEcs e)
-{-# NOINLINE reduceEdgeIntersection #-}
+    go :: EqConstraints -> Edge -> Edge
+    go ecs e = mkEdge (edgeSymbol e)
+                      (reduceEqConstraints (edgeEcs e) ecs (edgeChildren e))
+                      (edgeEcs e)
+{-# NOINLINE reduceEdgeIntersectionMemo #-}
+
+------ Path e-class reduction
+
+reduceEClassFast :: PathEClass -> [Node] -> [Node]
+reduceEClassFast pec ns
+  | any (== EmptyNode) ns = ns
+  | otherwise =
+      case unPathEClass pec of
+        [p1, p2] ->
+          let !a1 = getPath p1 ns
+              !a2 = getPath p2 ns
+          in if a1 == EmptyNode || a2 == EmptyNode then
+               map (const EmptyNode) ns
+             else if a1 == a2 then
+               ns
+             else
+               let ns1 = if nodeSubsumes a1 a2 then ns else modifyAtPath (intersect a1) p2 ns
+               in if any (== EmptyNode) ns1 then map (const EmptyNode) ns1
+                  else if nodeSubsumes a2 a1 then ns1 else modifyAtPath (intersect a2) p1 ns1
+        ps ->
+          let atPs = map (`getPath` ns) ps
+          in if any (== EmptyNode) atPs then
+               map (const EmptyNode) ns
+             else
+               let targets = map intersectList (dropOnes atPs)
+               in applyTargets ns (reverse ps) (reverse atPs) (reverse targets)
+  where
+    intersectList :: [Node] -> Node
+    intersectList xs = foldr intersect (head xs) (tail xs)
+
+    -- | dropOnes [1,2,3,4] = [[2,3,4], [1,3,4], [1,2,4], [1,2,3]]
+    dropOnes :: [a] -> [[a]]
+    dropOnes xs = zipWith (++) (inits xs) (tail $ tails xs)
+
+    applyTargets :: [Node] -> [Path] -> [Node] -> [Node] -> [Node]
+    applyTargets ns' []     []     []     = ns'
+    applyTargets ns' (p:ps) (a:as) (t:ts)
+      | t == EmptyNode   = map (const EmptyNode) ns'
+      | nodeSubsumes t a = applyTargets ns' ps as ts
+      | otherwise        =
+          let ns'' = modifyAtPath (intersect t) p ns'
+          in if any (== EmptyNode) ns'' then map (const EmptyNode) ns''
+             else applyTargets ns'' ps as ts
+    applyTargets ns' _ _ _ = ns'
 
 reduceEqConstraints :: EqConstraints -> EqConstraints -> [Node] -> [Node]
 reduceEqConstraints = go
@@ -785,34 +851,12 @@ reduceEqConstraints = go
     go :: EqConstraints -> EqConstraints -> [Node] -> [Node]
     go ecs inheritedEcs origNs
       | constraintsAreContradictory (ecs `combineEqConstraints` inheritedEcs) = map (const EmptyNode) origNs
-      | otherwise                                                             = propagateEmptyNodes $ foldr reduceEClass withNeededChildren eclasses
+      | otherwise                                                             = propagateEmptyNodes $ foldr reduceEClassFast withNeededChildren eclasses
       where
         eclasses = unsafeSubsumptionOrderedEclasses ecs
 
+        -- | TODO: Replace with a "requirePathTrie"
         withNeededChildren = foldr requirePathList origNs (ecsRequiredPaths ecs)
-
-        intersectList :: [Node] -> Node
-        intersectList ns = foldr intersect (head ns) (tail ns)
-
-        _atPaths :: [Node] -> [Path] -> [Node]
-        _atPaths ns ps = map (\p -> getPath p ns) ps
-
-        reduceEClass :: PathEClass -> [Node] -> [Node]
-        reduceEClass pec ns = foldr (\(p, nsRestIntersected) ns' -> modifyAtPath (intersect nsRestIntersected) p ns')
-                                    ns
-                                    (zip ps (toIntersect ns ps))
-          where
-            ps = unPathEClass pec
-
-        toIntersect :: [Node] -> [Path] -> [Node]
-        --toIntersect ns ps = replicate (length ps) $ intersectList $ map (nodeDropRedundantEdges . flip getPath ns) ps
-        --toIntersect ns ps = map intersectList $ dropOnes $ map (nodeDropRedundantEdges . flip getPath ns) ps
-        --toIntersect ns ps = replicate (length ps) $ intersectList $ map (flip getPath ns) ps
-        toIntersect ns ps = map intersectList $ dropOnes $ map (`getPath` ns) ps
-
-        -- | dropOnes [1,2,3,4] = [[2,3,4], [1,3,4], [1,2,4], [1,2,3]]
-        dropOnes :: [a] -> [[a]]
-        dropOnes xs = zipWith (++) (inits xs) (tail $ tails xs)
 
 ---------------
 --- Debugging
