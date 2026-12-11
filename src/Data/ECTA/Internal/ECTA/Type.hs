@@ -495,6 +495,8 @@ removeEmptyEdges = filter (not . isEmptyEdge)
 mkEdge :: Symbol -> [Node] -> EqConstraints -> Edge
 mkEdge _ _  ecs
    | constraintsAreContradictory ecs = emptyEdge
+mkEdge _ ns _
+   | any (== EmptyNode) ns           = emptyEdge
 mkEdge s ns ecs
    | otherwise                       = intern $ UninternedEdge s ns ecs
 

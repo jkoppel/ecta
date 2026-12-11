@@ -200,6 +200,7 @@ spec = do
 
     -- TODO: I've become less convinced this can actually be done in one pass. But this test passes.
     it "leaf reduction means, for everything at a path, there is something matching at the other paths" $
+      withDiscardRatio 50 $
       property $ \e -> let e' = reduceEdgeIntersection EmptyConstraints e
                            ns = edgeChildren e' in
                       (e' /= emptyEdge && edgeEcs e' /= EmptyConstraints) ==>
