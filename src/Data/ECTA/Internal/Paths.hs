@@ -30,7 +30,8 @@ module Data.ECTA.Internal.Paths (
   , hasSubsumingMember
   , completedSubsumptionOrdering
 
-  , EqConstraints(.., EmptyConstraints)
+  , EqConstraints(.., EqConstraints, EmptyConstraints, getEclasses)
+  , eqConstraintsId
   , rawMkEqConstraints
   , unsafeGetEclasses
   , hasSubsumingMemberListBased
@@ -47,7 +48,7 @@ module Data.ECTA.Internal.Paths (
 import Prelude hiding ( round )
 
 import Data.Function ( on )
-import Data.Hashable ( Hashable )
+import Data.Hashable ( Hashable(..) )
 import Data.List ( isSubsequenceOf, nub, sort, sortBy )
 import Data.Monoid ( Any(..) )
 import Data.Semigroup ( Max(..) )
@@ -56,10 +57,12 @@ import           Data.Vector ( Vector )
 import qualified Data.Vector as Vector
 import Data.Vector.Instances ()
 import GHC.Generics ( Generic )
+import System.IO.Unsafe ( unsafePerformIO )
 
 import Data.Equivalence.Monad ( runEquivM, equate, desc, classes )
 
-import Data.Memoization ( MemoCacheTag(..), memo2 )
+import Data.Interned.Extended.HashTableBased ( Interned(..), Cache, freshCache, intern )
+import Data.Memoization ( MemoCacheTag(..), memo2ById )
 import Data.Text.Extended.Pretty
 import Utility.Fixpoint
 
@@ -360,12 +363,65 @@ completedSubsumptionOrdering pec1 pec2
 ---------- Equality constraints
 --------------------------------
 
-data EqConstraints = EqConstraints { getEclasses :: [PathEClass] -- ^ Must be sorted
-                                   }
+data EqConstraints = EqConstraints' { ecsIdInternal :: {-# UNPACK #-} !Int
+                                    , ecsEclasses   :: ![PathEClass] -- ^ Must be sorted
+                                    }
                    | EqContradiction
-  deriving ( Eq, Ord, Show, Generic )
 
-instance Hashable EqConstraints
+instance Show EqConstraints where
+  show EqContradiction = "EqContradiction"
+  show (EqConstraints' _ ecs) = "EqConstraints {getEclasses = " <> show ecs <> "}"
+
+eqConstraintsId :: EqConstraints -> Int
+eqConstraintsId EqContradiction      = 1
+eqConstraintsId (EqConstraints' i _) = i
+{-# INLINE eqConstraintsId #-}
+
+instance Eq EqConstraints where
+  EqContradiction      == EqContradiction      = True
+  EqConstraints' i _   == EqConstraints' j _   = i == j
+  _                    == _                    = False
+  {-# INLINE (==) #-}
+
+instance Ord EqConstraints where
+  compare a b = compare (eqConstraintsId a) (eqConstraintsId b)
+  {-# INLINE compare #-}
+
+instance Hashable EqConstraints where
+  hash = eqConstraintsId
+  {-# INLINE hash #-}
+  hashWithSalt s ec = s `hashWithSalt` eqConstraintsId ec
+  {-# INLINE hashWithSalt #-}
+
+--------- Interning
+
+emptyConstraintsVal :: EqConstraints
+emptyConstraintsVal = EqConstraints' 0 []
+
+instance Interned EqConstraints where
+  type Uninterned EqConstraints = [PathEClass]
+  data Description EqConstraints = DEqConstraints ![PathEClass]
+    deriving ( Eq, Generic )
+
+  describe = DEqConstraints
+  identify i pecs = EqConstraints' (i + 2) pecs
+  cache = ecsCache
+
+instance Hashable (Description EqConstraints)
+
+ecsCache :: Cache EqConstraints
+ecsCache = unsafePerformIO freshCache
+{-# NOINLINE ecsCache #-}
+
+internEqConstraints :: [PathEClass] -> EqConstraints
+internEqConstraints []   = emptyConstraintsVal
+internEqConstraints pecs = intern pecs
+
+pattern EqConstraints :: [PathEClass] -> EqConstraints
+pattern EqConstraints { getEclasses } <- EqConstraints' _ getEclasses where
+  EqConstraints pecs = internEqConstraints pecs
+
+{-# COMPLETE EqConstraints, EqContradiction #-}
 
 instance Pretty EqConstraints where
   pretty ecs = "{" <> (Text.intercalate "," $ map pretty (getEclasses ecs)) <> "}"
@@ -377,7 +433,8 @@ ecsGetPaths :: EqConstraints -> [[Path]]
 ecsGetPaths = map unPathEClass . getEclasses
 
 pattern EmptyConstraints :: EqConstraints
-pattern EmptyConstraints = EqConstraints []
+pattern EmptyConstraints <- EqConstraints' 0 _ where
+  EmptyConstraints = emptyConstraintsVal
 
 unsafeGetEclasses :: EqConstraints -> [PathEClass]
 unsafeGetEclasses EqContradiction = error "unsafeGetEclasses: Illegal argument 'EqContradiction'"
@@ -441,12 +498,21 @@ mkEqConstraints initialConstraints = case completedConstraints of
 ---------- Operations
 
 combineEqConstraints :: EqConstraints -> EqConstraints -> EqConstraints
-combineEqConstraints = memo2 (NameTag "combineEqConstraints") go
+combineEqConstraints EmptyConstraints ec2 = ec2
+combineEqConstraints ec1 EmptyConstraints = ec1
+combineEqConstraints EqContradiction  _   = EqContradiction
+combineEqConstraints _ EqContradiction    = EqContradiction
+combineEqConstraints ec1 ec2
+  | ec1 == ec2 = ec1
+  | ec1 >  ec2 = combineEqConstraintsMemo ec2 ec1
+  | otherwise  = combineEqConstraintsMemo ec1 ec2
+{-# INLINE combineEqConstraints #-}
+
+combineEqConstraintsMemo :: EqConstraints -> EqConstraints -> EqConstraints
+combineEqConstraintsMemo = memo2ById eqConstraintsId eqConstraintsId (NameTag "combineEqConstraints") go
   where
-    go EqContradiction _               = EqContradiction
-    go _               EqContradiction = EqContradiction
-    go ec1             ec2             = mkEqConstraints $ ecsGetPaths ec1 ++ ecsGetPaths ec2
-{-# NOINLINE combineEqConstraints #-}
+    go ec1 ec2 = mkEqConstraints $ ecsGetPaths ec1 ++ ecsGetPaths ec2
+{-# NOINLINE combineEqConstraintsMemo #-}
 
 eqConstraintsDescend :: EqConstraints -> Int -> EqConstraints
 eqConstraintsDescend EqContradiction  _ = EqContradiction
