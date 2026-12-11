@@ -198,6 +198,13 @@ isTerminalPathTrie :: PathTrie -> Bool
 isTerminalPathTrie TerminalPathTrie = True
 isTerminalPathTrie _                = False
 
+-- | True if the PathTrie represents 0 or 1 paths (hence a trivial equality class).
+isTrivialPathTrie :: PathTrie -> Bool
+isTrivialPathTrie EmptyPathTrie              = True
+isTrivialPathTrie TerminalPathTrie           = True
+isTrivialPathTrie (PathTrieSingleChild _ pt) = isTrivialPathTrie pt
+isTrivialPathTrie (PathTrie _)               = False
+
 comparePathTrieVectors :: Vector PathTrie -> Vector PathTrie -> Ordering
 comparePathTrieVectors v1 v2 = foldr (\i res -> let (t1, t2) = (v1 `Vector.unsafeIndex` i, v2 `Vector.unsafeIndex` i)
                                                 in case (isEmptyPathTrie t1, isEmptyPathTrie t2) of
@@ -442,8 +449,17 @@ combineEqConstraints = memo2 (NameTag "combineEqConstraints") go
 {-# NOINLINE combineEqConstraints #-}
 
 eqConstraintsDescend :: EqConstraints -> Int -> EqConstraints
-eqConstraintsDescend EqContradiction _ = EqContradiction
-eqConstraintsDescend ecs             i = EqConstraints $ sort $ map (`pathEClassDescend` i) (getEclasses ecs)
+eqConstraintsDescend EqContradiction  _ = EqContradiction
+eqConstraintsDescend EmptyConstraints _ = EmptyConstraints
+eqConstraintsDescend ecs              i =
+  let descended = [ mkPathEClassFromPathTrie pt'
+                  | pec <- getEclasses ecs
+                  , let pt' = pathTrieDescend (getPathTrie pec) i
+                  , not (isTrivialPathTrie pt')
+                  ]
+  in case descended of
+       [] -> EmptyConstraints
+       _  -> EqConstraints $ sort descended
 
 -- A faster implementation would be: Merge the eclasses of both, run mkEqConstraints (or at least do eclass completion),
 -- check result equal to ecs2
