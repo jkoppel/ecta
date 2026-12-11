@@ -53,7 +53,7 @@ library
       Data.Persistent.UnionFind
       Data.Text.Extended.Pretty
       Utility.Fixpoint
-      Utility.HashJoin
+      Utility.EquiJoin
   other-modules:
       Paths_ecta
   hs-source-dirs:
@@ -177,7 +177,7 @@ test-suite unit-tests
       PathsSpec
       SATSpec
       Test.Generators.ECTA
-      Utility.HashJoinSpec
+      Utility.EquiJoinSpec
       Paths_ecta
   hs-source-dirs:
       test

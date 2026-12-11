@@ -1,11 +1,11 @@
-module Utility.HashJoinSpec ( spec) where
+module Utility.EquiJoinSpec ( spec) where
 
 import Data.List ( nub, sort )
 
 import Test.Hspec
 import Test.QuickCheck
 
-import Utility.HashJoin
+import Utility.EquiJoin
 
 -----------------------------------------------------------------
 
