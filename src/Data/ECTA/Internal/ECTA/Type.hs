@@ -24,6 +24,7 @@ module Data.ECTA.Internal.ECTA.Type (
   , substFree
   , freeVars
   , modifyNode
+  , mkNodePreSorted
   , createMu
   ) where
 
@@ -475,6 +476,12 @@ mkNode :: [Edge] -> Node
 mkNode es = case removeEmptyEdges es of
               []  -> EmptyNode
               es' -> intern $ UninternedNode $ nubSort es'
+
+-- | Construct a Node from a list of edges that is already non-empty, sorted by @Ord Edge@, and deduplicated.
+mkNodePreSorted :: [Edge] -> Node
+mkNodePreSorted [] = EmptyNode
+mkNodePreSorted es = intern (UninternedNode es)
+{-# INLINE mkNodePreSorted #-}
 
 _mkNodeAlreadyNubbed :: [Edge] -> Node
 _mkNodeAlreadyNubbed es = case removeEmptyEdges es of

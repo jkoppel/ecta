@@ -52,6 +52,7 @@ module Data.ECTA.Internal.ECTA.Operations (
 import Control.Monad.State.Strict ( evalState, State, MonadState(..), modify' )
 import Data.Hashable ( hash, Hashable(..) )
 import qualified Data.HashMap.Strict as HashMap
+import qualified Data.IntSet as IntSet
 import Data.List ( inits, tails )
 import Data.Maybe ( catMaybes )
 import Data.Monoid ( Sum(..), First(..) )
@@ -118,19 +119,19 @@ mapNodes f = go
 --
 -- Although m is only constrained to be a monoid, crush makes no guarantees about ordering.
 crush :: forall m. (Monoid m) => (Node -> m) -> Node -> m
-crush f = \n -> evalState (go n) Set.empty
+crush f = \n -> evalState (go n) IntSet.empty
   where
-    go :: (Monoid m) => Node -> State (Set Id) m
+    go :: (Monoid m) => Node -> State IntSet.IntSet m
     go EmptyNode             = return mempty
     go (Rec _)               = return mempty
     go n@(InternedMu mu)     = mappend (f n) <$> go (internedMuBody mu)
     go n@(InternedNode node) = do
       seen <- get
-      let nId = nodeIdentity n
-      if Set.member nId seen then
+      let !nId = internedNodeId node
+      if IntSet.member nId seen then
         return mempty
        else do
-        modify' (Set.insert nId)
+        modify' (IntSet.insert nId)
         mappend (f n) <$> (mconcat <$> mapM (\(Edge _ ns) -> mconcat <$> mapM go ns) (internedNodeEdges node))
 
 onNormalNodes :: (Monoid m) => (Node -> m) -> (Node -> m)

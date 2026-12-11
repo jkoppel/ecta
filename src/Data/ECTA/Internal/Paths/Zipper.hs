@@ -20,8 +20,6 @@ module Data.ECTA.Internal.Paths.Zipper (
 import qualified Data.Vector as Vector
 import qualified Data.Vector.Mutable as Vector ( unsafeWrite )
 
-import GHC.Exts ( inline )
-
 import Data.ECTA.Internal.Paths
 
 -----------------------------------------------------------------------
@@ -60,7 +58,7 @@ unionPathTrie (PathTrieSingleChild i pt)   (PathTrie vec) =
                                                       EmptyPathTrie
 
 
-unionPathTrie pt1@(PathTrie _)             pt2@(PathTrieSingleChild _ _) = inline unionPathTrie pt2 pt1 -- TODO: Check whether this inlining is effective
+unionPathTrie pt1@(PathTrie _)             pt2@(PathTrieSingleChild _ _) = unionPathTrie pt2 pt1
 unionPathTrie (PathTrie vec1)              (PathTrie vec2)               =
   let newLength = max (Vector.length vec1) (Vector.length vec2)
       smallerLength = min (Vector.length vec1) (Vector.length vec2)
