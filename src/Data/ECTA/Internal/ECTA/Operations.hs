@@ -77,7 +77,7 @@ import Data.Interned.Extended.HashTableBased ( Id )
 
 import Data.Memoization ( MemoCacheTag(..), memo, memo2 )
 import Utility.Fixpoint
-import Utility.HashJoin
+import Utility.EquiJoin
 
 ------------------------------------------------------------------------------------
 

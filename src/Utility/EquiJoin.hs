@@ -1,4 +1,4 @@
-module Utility.HashJoin (
+module Utility.EquiJoin (
     nubById
   , nubByIdSinglePass
   , hashClusterIdNub
