@@ -16,12 +16,14 @@ module Data.Memoization (
   , memoIO
   , memo
   , memo2
+  , memo2ById
   ) where
 
-import Data.Hashable ( Hashable )
+import Data.Hashable ( Hashable(..) )
 import qualified Data.HashTable.IO as HT
 import Data.Text ( Text )
 import GHC.Generics ( Generic )
+import GHC.IO ( unsafeDupablePerformIO )
 import System.IO.Unsafe ( unsafePerformIO )
 
 import Data.HashTable.Extended
@@ -144,20 +146,23 @@ printAllCacheMetrics = do metrics <- getAllCacheMetrics
 -------------------------------------------------------------
 
 
+lookupOrInsert :: (Eq k, Hashable k) => HT.BasicHashTable k b -> MemoCache -> k -> b -> IO b
+lookupOrInsert ht cache !k val = do
+    bumpQueryCount cache
+    v <- HT.lookup ht k
+    case v of
+      Just r  -> return r
+      Nothing -> do bumpMissCount cache
+                    let r = val
+                    HT.insert ht k r
+                    return r
+{-# INLINE lookupOrInsert #-}
+
 memoIO :: forall a b. (Eq a, Hashable a) => MemoCacheTag -> (a -> b) -> IO (a -> IO b)
 memoIO tag f = do
     ht :: HT.BasicHashTable a b <- HT.new
     cache <- initMetrics tag (AnyHashTable ht)
-    let f' x = do bumpQueryCount cache
-                  v <- HT.lookup ht x
-                  case v of
-                    Nothing -> do bumpMissCount cache
-                                  let r = f x
-                                  HT.insert ht x r
-                                  return r
-
-                    Just r  -> return r
-    return f'
+    return $ \x -> lookupOrInsert ht cache x (f x)
 
 
 memo :: (Eq a, Hashable a) => MemoCacheTag -> (a -> b) -> (a -> b)
@@ -166,3 +171,26 @@ memo tag f = let f' = unsafePerformIO (memoIO tag f)
 
 memo2 :: (Eq a, Hashable a, Eq b, Hashable b) => MemoCacheTag -> (a -> b -> c) -> a -> b -> c
 memo2 tag f = memo tag (memo (mkInnerTag tag) . f)
+
+--------------
+---- ID-pair memoization
+--------------
+
+data IdPair = IdPair {-# UNPACK #-} !Int {-# UNPACK #-} !Int
+  deriving ( Eq )
+
+instance Hashable IdPair where
+  hashWithSalt s (IdPair i j) = s `hashWithSalt` i `hashWithSalt` j
+  {-# INLINE hashWithSalt #-}
+
+memo2ByIdIO :: forall a b c. (a -> Int) -> (b -> Int) -> MemoCacheTag -> (a -> b -> c) -> IO (a -> b -> IO c)
+memo2ByIdIO idA idB tag f = do
+    ht :: HT.BasicHashTable IdPair c <- HT.new
+    cache <- initMetrics tag (AnyHashTable ht)
+    return $ \a b -> lookupOrInsert ht cache (IdPair (idA a) (idB b)) (f a b)
+
+-- | Memoize a two-argument function whose arguments have unique integer IDs.
+memo2ById :: (a -> Int) -> (b -> Int) -> MemoCacheTag -> (a -> b -> c) -> a -> b -> c
+memo2ById idA idB tag f = let f' = unsafePerformIO (memo2ByIdIO idA idB tag f)
+                          in \a b -> unsafeDupablePerformIO (f' a b)
+{-# NOINLINE memo2ById #-}
