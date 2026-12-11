@@ -55,7 +55,6 @@ import qualified Data.Text as Text
 import           Data.Vector ( Vector )
 import qualified Data.Vector as Vector
 import Data.Vector.Instances ()
-import GHC.Exts ( inline )
 import GHC.Generics ( Generic )
 
 import Data.Equivalence.Monad ( runEquivM, equate, desc, classes )
@@ -233,7 +232,7 @@ instance Ord PathTrie where
                                                                                 LT -> LT
                                                                                 GT -> GT
                                                                                 EQ -> LT -- v2 must have a second nonempty
-  compare a@(PathTrie _)               b@(PathTrieSingleChild _ _)  = flipOrdering $ inline compare b a -- TODO: Check whether this inlining is effective
+  compare a@(PathTrie _)               b@(PathTrieSingleChild _ _)  = flipOrdering $ compare b a
   compare (PathTrie v1)                (PathTrie v2)                = comparePathTrieVectors v1 v2
 
 
