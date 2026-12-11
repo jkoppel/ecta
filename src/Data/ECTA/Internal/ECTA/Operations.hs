@@ -499,6 +499,7 @@ intersectOpenEdge = memo (NameTag "intersectOpenEdge") (\(dom, l, r) -> onEdge d
 union :: [Node] -> Node
 union ns = case filter (/= EmptyNode) ns of
              []  -> EmptyNode
+             [n] -> n
              ns' -> Node (concat $ map nodeEdges ns')
 
 ----------------------
