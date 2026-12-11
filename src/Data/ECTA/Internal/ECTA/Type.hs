@@ -26,6 +26,7 @@ module Data.ECTA.Internal.ECTA.Type (
   , modifyNode
   , mkNodePreSorted
   , createMu
+  , lookupRefoldedMu
   ) where
 
 import Data.Function ( on )
@@ -180,8 +181,15 @@ data InternedMu = MkInternedMu {
       -- >    substFree internedMuId (Rec (RecUnint (numNestedMu internedMuBody)) internedMuBody
       -- > == internedMuShape
     , internedMuShape :: !Node
+
+      -- | Lazily cached one-step unfolding: @substFree (RecInt internedMuId) this internedMuBody@
+    , internedMuUnfolded :: Node
     }
-  deriving (Show)
+
+instance Show InternedMu where
+  show mu = "MkInternedMu {internedMuId = " <> show (internedMuId mu)
+         <> ", internedMuBody = " <> show (internedMuBody mu)
+         <> ", internedMuShape = " <> show (internedMuShape mu) <> "}"
 
 data InternedNode = MkInternedNode {
       -- | The 'Id' of the node itself
@@ -280,6 +288,23 @@ setChildren e ns = mkEdge (edgeSymbol e) ns (edgeEcs e)
 _dropEcs :: Edge -> Edge
 _dropEcs e = Edge (edgeSymbol e) (edgeChildren e)
 
+----------------------
+------ Mu refolding cache
+----------------------
+
+registerUnfoldedMu :: Node -> Node -> Node
+lookupRefoldedMuWith :: (Node -> Node) -> Node -> Node
+(registerUnfoldedMu, lookupRefoldedMuWith) = memoInverse unfoldedKey (NameTag "unfoldedToMu")
+  where
+    unfoldedKey :: Node -> Maybe Id
+    unfoldedKey (InternedNode nd)
+      | internedNodeNumNestedMu nd /= 0 = Just (internedNodeId nd)
+    unfoldedKey _ = Nothing
+
+lookupRefoldedMu :: Node -> Node
+lookupRefoldedMu = lookupRefoldedMuWith id
+{-# INLINE lookupRefoldedMu #-}
+
 
 -----------------------------------------------------------------
 ------------------------- Interning Nodes -----------------------
@@ -326,9 +351,12 @@ instance Interned Node where
       , internedNodeFree        = Set.unions (concatMap (map freeVars . edgeChildren) es)
       }
   identify _ UninternedEmptyNode = EmptyNode
-  identify i (UninternedMu n)    = InternedMu $ MkInternedMu {
-        internedMuId    = i
-      , internedMuBody  = n (RecInt i)
+  identify i (UninternedMu n)    = res
+    where
+      body = n (RecInt i)
+      res  = InternedMu $ MkInternedMu {
+        internedMuId       = i
+      , internedMuBody     = body
 
         -- In order to establish the invariant for internedMuNoId, we need to know
         --
@@ -350,7 +378,8 @@ instance Interned Node where
         -- > == substFree internedMuId (Rec (RecUnint (numNestedMu internedMuBody))) internedMuBody
         --
         -- QED.
-      , internedMuShape = shape n
+      , internedMuShape    = shape n
+      , internedMuUnfolded = registerUnfoldedMu res (substFree (RecInt i) res body)
       }
 
   cache = nodeCache
