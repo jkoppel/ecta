@@ -4,6 +4,7 @@ module Utility.EquiJoin (
   , hashClusterIdNub
   , clusterByHash
   , hashJoin
+  , mergeJoinGroups
   ) where
 
 import Control.Monad ( forM_, void )
@@ -80,3 +81,31 @@ hashJoin h j l1 l2 = runST $ do
                            Just vs2 -> return $ [j x v2 | v2 <- vs2] ++ res )
            []
            l1
+
+-------------------------------------
+--- Merge join
+-------------------------------------
+
+-- | Linear merge-join over two lists sorted by @key@, applying @onGroup@ to each matching key group.
+mergeJoinGroups :: forall k a b. Ord k => (a -> k) -> ([a] -> [a] -> [b]) -> [a] -> [a] -> [b]
+mergeJoinGroups _ _ [] _ = []
+mergeJoinGroups _ _ _ [] = []
+mergeJoinGroups key onGroup xs@(x:_) ys@(y:_) =
+  case compare k1 k2 of
+    LT -> mergeJoinGroups key onGroup (dropKey k1 xs) ys
+    GT -> mergeJoinGroups key onGroup xs (dropKey k2 ys)
+    EQ -> let (g1, rest1) = spanKey k1 xs
+              (g2, rest2) = spanKey k2 ys
+          in onGroup g1 g2 ++ mergeJoinGroups key onGroup rest1 rest2
+  where
+    !k1 = key x
+    !k2 = key y
+
+    dropKey :: k -> [a] -> [a]
+    dropKey !k (z:zs) | key z == k = dropKey k zs
+    dropKey _  zs = zs
+
+    spanKey :: k -> [a] -> ([a], [a])
+    spanKey !k (z:zs) | key z == k = let (g, r) = spanKey k zs in (z:g, r)
+    spanKey _  zs = ([], zs)
+{-# INLINE mergeJoinGroups #-}
