@@ -257,38 +257,134 @@ doIntersect n1@(Node es1) n2@(Node es2)
 doIntersect n1 n2 = error $ "doIntersect: Unexpected " <> show n1 <> " " <> show n2
 
 
-nodeDropRedundantEdges :: Node -> Node
-nodeDropRedundantEdges (Node es) = Node $ dropRedundantEdges es
-nodeDropRedundantEdges n         = n
+---------------
+--- Subsumption checking
+---------------
+
+-- | Zero-allocation subsumption check: True iff @e2 <= e1@ (i.e. @intersectEdgeSameSymbol e1 e2 == e2@).
+edgeSubsumes :: Edge -> Edge -> Bool
+edgeSubsumes e1 e2
+  | e1 == e2  = True
+  | otherwise = ecsSubsumes (edgeEcs e1) (edgeEcs e2)
+             && allChildrenSubsume (edgeChildren e1) (edgeChildren e2)
+  where
+    ecsSubsumes :: EqConstraints -> EqConstraints -> Bool
+    ecsSubsumes EmptyConstraints _                = True
+    ecsSubsumes _                EmptyConstraints = False
+    ecsSubsumes ec1              ec2
+      | ec1 == ec2 = True
+      | otherwise  = combineEqConstraints ec1 ec2 == ec2
+
+    allChildrenSubsume :: [Node] -> [Node] -> Bool
+    allChildrenSubsume []     []     = True
+    allChildrenSubsume (a:as) (b:bs) = nodeSubsumes a b && allChildrenSubsume as bs
+    allChildrenSubsume _      _      = False
+
+-- | True iff @n2 <= n1@ (i.e. @intersect n1 n2 == n2@), without constructing intersection nodes.
+nodeSubsumes :: Node -> Node -> Bool
+nodeSubsumes n1 n2
+  | n1 == n2        = True
+  | n2 == EmptyNode = True
+  | n1 == EmptyNode = False
+nodeSubsumes n1 n2
+  | Set.null (freeVars n1) && Set.null (freeVars n2) = nodeSubsumesClosed n1 n2
+  | otherwise                                        = computeSubsumes n1 n2
+
+nodeSubsumesClosed :: Node -> Node -> Bool
+nodeSubsumesClosed = memo2ById nodeIdentity nodeIdentity (NameTag "nodeSubsumes") computeSubsumes
+{-# NOINLINE nodeSubsumesClosed #-}
+
+computeSubsumes :: Node -> Node -> Bool
+computeSubsumes (InternedNode nd1) (InternedNode nd2) =
+  edgesSubsume (internedNodeEdges nd1) (internedNodeEdges nd2)
+  where
+    edgesSubsume :: [Edge] -> [Edge] -> Bool
+    edgesSubsume _  [] = True
+    edgesSubsume [] _  = False
+    edgesSubsume es1@(e1:_) es2@(e2:_) =
+      let !s1 = symbolId (edgeSymbol e1)
+          !s2 = symbolId (edgeSymbol e2)
+      in case compare s1 s2 of
+           GT -> False -- es1 lacks symbol s2
+           LT -> edgesSubsume (dropSym s1 es1) es2
+           EQ -> let (g1, r1) = spanSym s1 es1
+                     (g2, r2) = spanSym s2 es2
+                 in all (\y -> any (\x -> edgeSubsumes x y) g1) g2
+                 && edgesSubsume r1 r2
+
+    dropSym :: Int -> [Edge] -> [Edge]
+    dropSym !s (x:xs) | symbolId (edgeSymbol x) == s = dropSym s xs
+    dropSym _  xs = xs
+
+    spanSym :: Int -> [Edge] -> ([Edge], [Edge])
+    spanSym !s (x:xs) | symbolId (edgeSymbol x) == s = let (g, r) = spanSym s xs in (x:g, r)
+    spanSym _  xs = ([], xs)
+computeSubsumes m@(InternedMu _) r@(InternedNode _) =
+  nodeSubsumes (unfoldOuterRec m) r
+computeSubsumes a b =
+  intersect a b == b
+
+---------------
+--- Redundant edge elimination
+---------------
 
 data RuleOutRes = Keep | RuledOutBy Edge
 
-dropRedundantEdges :: [Edge] -> [Edge]
-dropRedundantEdges origEs = concatMap reduceCluster $ {- traceShow (map (\es -> (length es, edgeSymbol $ head es)) clusters, length $ concatMap reduceCluster clusters)-} clusters
+nodeDropRedundantEdges :: Node -> Node
+nodeDropRedundantEdges n@(InternedNode nd) =
+  let es = internedNodeEdges nd
+  in case es of
+       []  -> n
+       [_] -> n
+       _   -> let es' = dropRedundantEdgesSorted es
+              in if length es' == length es then n else mkNodePreSorted es'
+nodeDropRedundantEdges n = n
+
+-- | Drop redundant edges within a single same-symbol cluster.
+reduceEdgeCluster :: [Edge] -> [Edge]
+reduceEdgeCluster []     = []
+reduceEdgeCluster [x]    = [x]
+reduceEdgeCluster (e:xs) = case ruleOut e xs of
+                             (RuledOutBy e', xs') -> reduceEdgeCluster (e':xs')
+                             (Keep,          xs') -> e : reduceEdgeCluster xs'
   where
-    clusters = map (nubByIdSinglePass edgeId) $ clusterByHash (hash . edgeSymbol) origEs
-
-    reduceCluster :: [Edge] -> [Edge]
-    reduceCluster []     = []
-    reduceCluster (e:es) = case ruleOut e es of
-                             -- Optimization: If e' > e, likely to be greater than other things;
-                             -- move it to front and rule out more stuff next iteration.
-                             --
-                             -- No noticeable difference in overall wall clock time (7/2/21),
-                             -- but a few % reduction in calls to intersectEdgeSameSymbol
-                             (RuledOutBy e', es') -> reduceCluster (e':es')
-                             (Keep, es') -> e : reduceCluster es'
-
     ruleOut :: Edge -> [Edge] -> (RuleOutRes, [Edge])
     ruleOut _ []     = (Keep, [])
-    ruleOut e (x:xs) = let e' = intersectEdgeSameSymbol e x in
-                       if e' == x then
-                         ruleOut e xs
-                       else if e' == e then
-                         (RuledOutBy x, xs)
-                       else
-                         let (res, notRuledOut) = ruleOut e xs
-                         in (res, x : notRuledOut)
+    ruleOut e' (x:rest)
+      | edgeSubsumes e' x = ruleOut e' rest
+      | edgeSubsumes x e' = (RuledOutBy x, rest)
+      | otherwise         = let (res, notRuledOut) = ruleOut e' rest
+                            in (res, x : notRuledOut)
+
+nubSorted :: Eq a => [a] -> [a]
+nubSorted []  = []
+nubSorted [x] = [x]
+nubSorted (x:y:zs) | x == y    = nubSorted (y:zs)
+                   | otherwise = x : nubSorted (y:zs)
+
+-- | Drop redundant edges from a list already sorted by @(symbolId, edgeId)@ and deduplicated.
+dropRedundantEdgesSorted :: [Edge] -> [Edge]
+dropRedundantEdgesSorted [] = []
+dropRedundantEdgesSorted [e] = [e]
+dropRedundantEdgesSorted es@(e0:_) =
+  let !s = symbolId (edgeSymbol e0)
+      (grp, rest) = spanSym s es
+  in case grp of
+       [_] -> grp ++ dropRedundantEdgesSorted rest
+       _   -> reduceEdgeCluster grp ++ dropRedundantEdgesSorted rest
+  where
+    spanSym :: Int -> [Edge] -> ([Edge], [Edge])
+    spanSym !sym (x:xs) | symbolId (edgeSymbol x) == sym = let (g, r) = spanSym sym xs in (x:g, r)
+    spanSym _    xs = ([], xs)
+
+dropRedundantEdges :: [Edge] -> [Edge]
+dropRedundantEdges []  = []
+dropRedundantEdges [e] = [e]
+dropRedundantEdges origEs = dropRedundantEdgesSorted (nubSorted (sort origEs))
+
+---------------
+--- Edge intersection
+---------------
 
 -- | Linear merge-join over two edge lists sorted by @symbolId . edgeSymbol@,
 --   deduplicating and dropping redundant edges per symbol group before interning the Node.
@@ -300,7 +396,7 @@ mergeJoinEdges f = mergeJoinGroups (symbolId . edgeSymbol) joinGroup
       case [r | x <- g1, y <- g2, let !r = f x y, not (any (== EmptyNode) (edgeChildren r))] of
         []  -> []
         [x] -> [x]
-        xs  -> sort (dropRedundantEdges xs)
+        xs  -> reduceEdgeCluster (nubSorted (sort xs))
 
 intersectEdge :: Edge -> Edge -> Maybe Edge
 intersectEdge e1 e2
