@@ -517,17 +517,43 @@ modifyEdgeChild p f e = case modifyAtMaybe p f (edgeChildren e) of
                           Just cs' -> setChildren e cs'
 
 requirePath :: Path -> Node -> Node
-requirePath EmptyPath       n         = n
-requirePath _               EmptyNode = EmptyNode
-requirePath p               n@(Mu _)  = requirePath p (unfoldOuterRec n)
-requirePath (ConsPath p ps) n@(Node _) =
-  modifyNode n $ map (modifyEdgeChild p (requirePath ps))
-               . filter (\e -> length (edgeChildren e) > p)
-requirePath _               (Rec _)   = error "requirePath: unexpected Rec"
+requirePath EmptyPath       n                = n
+requirePath _               EmptyNode        = EmptyNode
+requirePath p               n@(InternedMu _) = requirePath p (unfoldOuterRec n)
+requirePath path'@(ConsPath _ _) n@(InternedNode _) = requirePathMemo path' n
+requirePath _               (Rec _)          = error "requirePath: unexpected Rec"
+
+requirePathMemo :: Path -> Node -> Node
+requirePathMemo = memo2 (NameTag "requirePath") goPath
+  where
+    goPath :: Path -> Node -> Node
+    goPath (ConsPath p ps) n@(InternedNode _) =
+      modifyNode n $ map (modifyEdgeChild p (requirePath ps))
+                   . filter (\e -> length (edgeChildren e) > p)
+    goPath _ n = n
+{-# NOINLINE requirePathMemo #-}
 
 requirePathList :: Path -> [Node] -> [Node]
 requirePathList EmptyPath       ns = ns
 requirePathList (ConsPath p ps) ns = modifyAt p (requirePath ps) ns
+
+---------------
+--- Single-step path lookup
+---------------
+
+getPathStep :: Int -> Node -> Node
+getPathStep _ EmptyNode          = EmptyNode
+getPathStep i n@(InternedMu _)   = getPathStep i (unfoldOuterRec n)
+getPathStep i n@(InternedNode _) = getPathStepMemo i n
+getPathStep i n = error $ "getPathStep: unexpected node " <> show n <> " at index " <> show i
+
+getPathStepMemo :: Int -> Node -> Node
+getPathStepMemo = memo2ById id nodeIdentity (NameTag "getPathStep") go
+  where
+    go :: Int -> Node -> Node
+    go i (InternedNode nd) = union (catMaybes [edgeChildren e ^? ix i | e <- internedNodeEdges nd])
+    go _ n                 = n
+{-# NOINLINE getPathStepMemo #-}
 
 ---------------
 --- Pathable instances
@@ -538,12 +564,7 @@ instance Pathable Node Node where
 
   getPath _                EmptyNode = EmptyNode
   getPath EmptyPath        n         = n
-  getPath p                n@(Mu _)  = getPath p (unfoldOuterRec n)
-  getPath (ConsPath p ps) (Node es)  = union $ map (getPath ps) (catMaybes (map goEdge es))
-    where
-      goEdge :: Edge -> Maybe Node
-      goEdge (Edge _ ns) = ns ^? ix p
-  getPath p                n         = error $ "getPath: unexpected path " <> show p <> " for node " <> show n
+  getPath (ConsPath p ps)  n         = getPath ps (getPathStep p n)
 
   getAllAtPath _               EmptyNode = []
   getAllAtPath EmptyPath       n         = [n]
