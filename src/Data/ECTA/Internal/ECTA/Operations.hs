@@ -53,10 +53,9 @@ import Control.Monad.State.Strict ( evalState, State, MonadState(..), modify' )
 import Data.Hashable ( hash, Hashable(..) )
 import qualified Data.HashMap.Strict as HashMap
 import qualified Data.IntSet as IntSet
-import Data.List ( inits, tails )
-import Data.List.Extended ( modifyAt, modifyAtMaybe )
+import Data.List.Extended ( foldlMaybe, modifyAt, modifyAtMaybe )
 import Data.List.Extra ( groupOn, nubSort )
-import Data.Maybe ( catMaybes )
+import Data.Maybe ( catMaybes, fromMaybe )
 import Data.Monoid ( Sum(..), First(..) )
 import Data.Semigroup ( Max(..) )
 import           Data.Map.Strict ( Map )
@@ -665,6 +664,40 @@ reduceEdgeIntersection = memo2 (NameTag "reduceEdgeIntersection") go
                      (edgeEcs e)
 {-# NOINLINE reduceEdgeIntersection #-}
 
+------ Path e-class reduction
+
+reduceEClass :: PathEClass -> [Node] -> [Node]
+reduceEClass pec ns
+  | EmptyNode `elem` ns = ns
+  | otherwise =
+      case unPathEClass pec of
+        [p1, p2] ->
+          let !a1 = getPath p1 ns
+              !a2 = getPath p2 ns
+          in if a1 == EmptyNode || a2 == EmptyNode then allEmpty
+             else applyTargets [(p2, a2, a1), (p1, a1, a2)]
+        ps ->
+          let atPs   = map (`getPath` ns) ps
+              target = foldr intersect (head atPs) (tail atPs)
+          in if EmptyNode `elem` atPs || target == EmptyNode then allEmpty
+             else applyTargets (zip3 ps atPs (repeat target))
+  where
+    allEmpty :: [Node]
+    allEmpty = map (const EmptyNode) ns
+
+    applyTargets :: [(Path, Node, Node)] -> [Node]
+    applyTargets = fromMaybe allEmpty . foldlMaybe step ns
+
+    step :: [Node] -> (Path, Node, Node) -> Maybe [Node]
+    step ns' (p@(ConsPath idx _), a, t)
+      | nodeSubsumes t a = Just ns'
+      | otherwise        =
+          let ns'' = modifyAtPath (intersect t) p ns'
+          in case drop idx ns'' of
+               (EmptyNode : _) -> Nothing
+               _               -> Just ns''
+    step ns' (EmptyPath, _, _) = Just ns'
+
 reduceEqConstraints :: EqConstraints -> EqConstraints -> [Node] -> [Node]
 reduceEqConstraints = go
   where
@@ -678,30 +711,8 @@ reduceEqConstraints = go
       where
         eclasses = unsafeSubsumptionOrderedEclasses ecs
 
+        -- | TODO: Replace with a "requirePathTrie"
         withNeededChildren = foldr requirePathList origNs (ecsRequiredPaths ecs)
-
-        intersectList :: [Node] -> Node
-        intersectList ns = foldr intersect (head ns) (tail ns)
-
-        _atPaths :: [Node] -> [Path] -> [Node]
-        _atPaths ns ps = map (\p -> getPath p ns) ps
-
-        reduceEClass :: PathEClass -> [Node] -> [Node]
-        reduceEClass pec ns = foldr (\(p, nsRestIntersected) ns' -> modifyAtPath (intersect nsRestIntersected) p ns')
-                                    ns
-                                    (zip ps (toIntersect ns ps))
-          where
-            ps = unPathEClass pec
-
-        toIntersect :: [Node] -> [Path] -> [Node]
-        --toIntersect ns ps = replicate (length ps) $ intersectList $ map (nodeDropRedundantEdges . flip getPath ns) ps
-        --toIntersect ns ps = map intersectList $ dropOnes $ map (nodeDropRedundantEdges . flip getPath ns) ps
-        --toIntersect ns ps = replicate (length ps) $ intersectList $ map (flip getPath ns) ps
-        toIntersect ns ps = map intersectList $ dropOnes $ map (`getPath` ns) ps
-
-        -- | dropOnes [1,2,3,4] = [[2,3,4], [1,3,4], [1,2,4], [1,2,3]]
-        dropOnes :: [a] -> [[a]]
-        dropOnes xs = zipWith (++) (inits xs) (tail $ tails xs)
 
 ---------------
 --- Debugging

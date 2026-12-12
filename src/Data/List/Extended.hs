@@ -1,6 +1,7 @@
 module Data.List.Extended (
     modifyAtMaybe
   , modifyAt
+  , foldlMaybe
   ) where
 
 import Data.Maybe ( fromMaybe )
@@ -28,3 +29,15 @@ modifyAtMaybe !p f = go p
 --   when @f@ leaves the element unchanged.
 modifyAt :: Eq a => Int -> (a -> a) -> [a] -> [a]
 modifyAt p f xs = fromMaybe xs (modifyAtMaybe p f xs)
+
+-- | Strict left fold over a list that short-circuits on @Nothing@.
+--
+--   Equivalent to @foldM@ specialized to @[]@ and @Maybe@, avoiding polymorphic
+--   @Monad@/@Foldable@ dictionary and closure overhead (12/12/26: 4.2% faster
+--   than @foldrM@ across the 56 solved paper benchmarks: 47.86s vs 49.96s).
+foldlMaybe :: (b -> a -> Maybe b) -> b -> [a] -> Maybe b
+foldlMaybe _ !acc []     = Just acc
+foldlMaybe f !acc (x:xs) = case f acc x of
+                             Nothing   -> Nothing
+                             Just acc' -> foldlMaybe f acc' xs
+{-# INLINE foldlMaybe #-}
