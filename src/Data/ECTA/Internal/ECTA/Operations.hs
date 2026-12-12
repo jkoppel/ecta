@@ -675,18 +675,44 @@ reducePartiallyMemo = memo2ById eqConstraintsId nodeIdentity (NameTag "reducePar
   where
     go :: EqConstraints -> Node -> Node
     go ecs node@(Node _) =
-      let !n' = modifyNode node $ \es -> map (reduceChildren ecs)
-                                       $ map (reduceEdgeIntersection ecs) es
+      let !n' = modifyNode node $ \es -> map (reduceEdge ecs) es
       in if n' == node then node else nodeDropRedundantEdges n'
     go _   _             = error "reducePartially: unexpected non-Node"
 
-    reduceChildren :: EqConstraints -> Edge -> Edge
-    reduceChildren ecs e
-      | e == emptyEdge = emptyEdge
-      | otherwise      =
+    reduceEdge :: EqConstraints -> Edge -> Edge
+    reduceEdge ecs e =
+      let !e1 = reduceEdgeIntersection ecs e
+      in if e1 == emptyEdge then emptyEdge
+         else reduceChildrenSeq ecs e1
+
+    reduceChildrenSeq :: EqConstraints -> Edge -> Edge
+    reduceChildrenSeq ecs e
+      | edgeEcs e == EmptyConstraints =
           let cs  = edgeChildren e
-              cs' = reduceWithInheritedEcs (ecs `combineEqConstraints` edgeEcs e) cs
+              cs' = reduceWithInheritedEcs ecs cs
           in if cs' == cs then e else setChildren e cs'
+      | constraintsAreContradictory combinedEcs = emptyEdge
+      | otherwise =
+          case goChild 0 (length cs0) cs0 of
+            Nothing  -> emptyEdge
+            Just cs' -> if cs' == cs0 then e else setChildren e cs'
+      where
+        combinedEcs = ecs `combineEqConstraints` edgeEcs e
+        cs0         = edgeChildren e
+
+        goChild :: Int -> Int -> [Node] -> Maybe [Node]
+        goChild !i !n !cs
+          | i >= n               = Just cs
+          | c' == EmptyNode      = Nothing
+          | c' == c              = goChild (i + 1) n cs
+          | EmptyNode `elem` cs2 = Nothing
+          | otherwise            = goChild (i + 1) n cs2
+          where
+            c   = cs !! i
+            c'  = reducePartially' (eqConstraintsDescend combinedEcs i) c
+            cs1 = modifyAt i (const c') cs
+            -- Immediately propagate tightenings from child i to affected eclasses
+            cs2 = reduceEqConstraintsForChild (edgeEcs e) i cs1
 
     -- | Reduce children with inherited constraints
     --
@@ -736,6 +762,20 @@ reduceEdgeIntersectionMemo = memo2ById eqConstraintsId edgeId (NameTag "reduceEd
 
 ------ Path e-class reduction
 
+propagateEmptyNodes :: [Node] -> [Node]
+propagateEmptyNodes ns = if EmptyNode `elem` ns then map (const EmptyNode) ns else ns
+
+-- | Re-run only the e-classes of @ecs@ that touch child @changedIdx@.
+--   PRECONDITION: @ecs /= EqContradiction@ and all required paths of @ecs@ are already
+--   present in @origNs@ (guaranteed because 'reduceEdgeIntersection' ran first).
+reduceEqConstraintsForChild :: EqConstraints -> Int -> [Node] -> [Node]
+reduceEqConstraintsForChild ecs !changedIdx origNs
+  | null relevant = origNs
+  | otherwise     = propagateEmptyNodes $ foldr reduceEClass origNs relevant
+  where
+    relevant = filter (not . isEmptyPathTrie . flip pathTrieDescend changedIdx . getPathTrie)
+                      (unsafeSubsumptionOrderedEclasses ecs)
+
 reduceEClass :: PathEClass -> [Node] -> [Node]
 reduceEClass pec ns
   | EmptyNode `elem` ns = ns
@@ -771,9 +811,6 @@ reduceEClass pec ns
 reduceEqConstraints :: EqConstraints -> EqConstraints -> [Node] -> [Node]
 reduceEqConstraints = go
   where
-    propagateEmptyNodes :: [Node] -> [Node]
-    propagateEmptyNodes ns = if EmptyNode `elem` ns then map (const EmptyNode) ns else ns
-
     go :: EqConstraints -> EqConstraints -> [Node] -> [Node]
     go ecs inheritedEcs origNs
       | constraintsAreContradictory (ecs `combineEqConstraints` inheritedEcs) = map (const EmptyNode) origNs
