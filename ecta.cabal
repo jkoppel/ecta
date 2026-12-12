@@ -46,6 +46,7 @@ library
       Data.ECTA.Paths
       Data.ECTA.Term
       Data.HashTable.Extended
+      Data.HashTable.IntPair
       Data.Interned.Extended.HashTableBased
       Data.Interned.Extended.SingleThreaded
       Data.List.Extended

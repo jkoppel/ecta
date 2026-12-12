@@ -8,6 +8,7 @@ module Data.HashTable.Extended (
 import Data.Hashable ( Hashable )
 import Data.HashTable.Class ( HashTable )
 import qualified Data.HashTable.IO as HT
+import qualified Data.HashTable.IntPair as IntPair
 
 
 ------------------------------------------------------------------------------
@@ -20,7 +21,9 @@ resetHashTable :: AnyHashTable -> IO ()
 resetHashTable (AnyHashTable ht) = do
   keys <- getKeys ht
   mapM_ (\k -> HT.mutate ht k (const (Nothing, ()))) keys
+resetHashTable (AnyIntPairTable ht) = IntPair.reset ht
 
 
 data AnyHashTable where
-  AnyHashTable :: (HashTable h, Eq k, Hashable k) => HT.IOHashTable h k v -> AnyHashTable
+  AnyHashTable    :: (HashTable h, Eq k, Hashable k) => HT.IOHashTable h k v -> AnyHashTable
+  AnyIntPairTable :: IntPair.IntPairTable v -> AnyHashTable
