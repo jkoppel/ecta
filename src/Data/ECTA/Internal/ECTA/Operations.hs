@@ -656,23 +656,37 @@ withoutRedundantEdges = mapNodes nodeDropRedundantEdges
 --- Reducing Equality Constraints
 ---------------
 
+------ Top-level partial reduction
+
 reducePartially :: Node -> Node
 reducePartially = reducePartially' EmptyConstraints
 
 reducePartially' :: EqConstraints -> Node -> Node
-reducePartially' = memo2 (NameTag "reducePartially'") go
+reducePartially' EqContradiction _ = EmptyNode
+reducePartially' _ EmptyNode       = EmptyNode
+reducePartially' _ n@(InternedMu _) = n
+reducePartially' inheritedEcs n@(InternedNode _) = reducePartiallyMemo inheritedEcs n
+reducePartially' _ (Rec _) = error "reducePartially: unexpected Rec"
+
+-- | PRECONDITION: @ecs /= EqContradiction@ and the node is an 'InternedNode'
+--   (justifies using 'eqConstraintsId' and 'nodeIdentity' as memo keys).
+reducePartiallyMemo :: EqConstraints -> Node -> Node
+reducePartiallyMemo = memo2ById eqConstraintsId nodeIdentity (NameTag "reducePartially'") go
   where
     go :: EqConstraints -> Node -> Node
-    go _            EmptyNode  = EmptyNode
-    go _            (Mu n)     = Mu n
-    go inheritedEcs n@(Node _) =
-      let !n' = modifyNode n $ \es -> map (reduceChildren inheritedEcs)
-                                    $ map (reduceEdgeIntersection inheritedEcs) es
-      in if n' == n then n else nodeDropRedundantEdges n'
-    go _            (Rec _)    = error "reducePartially: unexpected Rec"
+    go ecs node@(Node _) =
+      let !n' = modifyNode node $ \es -> map (reduceChildren ecs)
+                                       $ map (reduceEdgeIntersection ecs) es
+      in if n' == node then node else nodeDropRedundantEdges n'
+    go _   _             = error "reducePartially: unexpected non-Node"
 
     reduceChildren :: EqConstraints -> Edge -> Edge
-    reduceChildren inheritedEcs e = setChildren e $ reduceWithInheritedEcs (inheritedEcs `combineEqConstraints` edgeEcs e) (edgeChildren e)
+    reduceChildren ecs e
+      | e == emptyEdge = emptyEdge
+      | otherwise      =
+          let cs  = edgeChildren e
+              cs' = reduceWithInheritedEcs (ecs `combineEqConstraints` edgeEcs e) cs
+          in if cs' == cs then e else setChildren e cs'
 
     -- | Reduce children with inherited constraints
     --
@@ -697,19 +711,28 @@ reducePartially' = memo2 (NameTag "reducePartially'") go
     --
     -- TODO: this approach does not solve all cases of cycles. See the test case `loop2` in `src/Application/TermSearch/Utils.hs`.
     reduceWithInheritedEcs :: EqConstraints -> [Node] -> [Node]
-    reduceWithInheritedEcs EqContradiction children = map (const EmptyNode) children
-    reduceWithInheritedEcs inheritedEcs    children = zipWith (\i -> reducePartially' (eqConstraintsDescend inheritedEcs i)) [0..] children
+    reduceWithInheritedEcs EqContradiction  children = map (const EmptyNode) children
+    reduceWithInheritedEcs EmptyConstraints children = map (reducePartially' EmptyConstraints) children
+    reduceWithInheritedEcs ecs              children = zipWith (\i -> reducePartially' (eqConstraintsDescend ecs i)) [0..] children
+{-# NOINLINE reducePartiallyMemo #-}
 
-{-# NOINLINE reducePartially' #-}
+------ Edge constraint intersection
 
 reduceEdgeIntersection :: EqConstraints -> Edge -> Edge
-reduceEdgeIntersection = memo2 (NameTag "reduceEdgeIntersection") go
+reduceEdgeIntersection EqContradiction _ = emptyEdge
+reduceEdgeIntersection _ e | edgeEcs e == EmptyConstraints = e
+reduceEdgeIntersection ecs e = reduceEdgeIntersectionMemo ecs e
+{-# INLINE reduceEdgeIntersection #-}
+
+-- | PRECONDITION: @ecs /= EqContradiction@ and @edgeEcs e /= EmptyConstraints@.
+reduceEdgeIntersectionMemo :: EqConstraints -> Edge -> Edge
+reduceEdgeIntersectionMemo = memo2ById eqConstraintsId edgeId (NameTag "reduceEdgeIntersection") go
   where
-   go :: EqConstraints -> Edge -> Edge
-   go ecs e = mkEdge (edgeSymbol e)
-                     (reduceEqConstraints (edgeEcs e) ecs (edgeChildren e))
-                     (edgeEcs e)
-{-# NOINLINE reduceEdgeIntersection #-}
+    go :: EqConstraints -> Edge -> Edge
+    go ecs e = mkEdge (edgeSymbol e)
+                      (reduceEqConstraints (edgeEcs e) ecs (edgeChildren e))
+                      (edgeEcs e)
+{-# NOINLINE reduceEdgeIntersectionMemo #-}
 
 ------ Path e-class reduction
 
