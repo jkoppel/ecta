@@ -48,6 +48,7 @@ library
       Data.HashTable.Extended
       Data.Interned.Extended.HashTableBased
       Data.Interned.Extended.SingleThreaded
+      Data.List.Extended
       Data.Memoization
       Data.Memoization.Metrics
       Data.Persistent.UnionFind
