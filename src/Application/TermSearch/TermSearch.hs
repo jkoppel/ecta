@@ -244,7 +244,7 @@ anyNonNothingFunc = Node $ filter
 --------------------------------------------------------------------------------
 
 reduceFully :: Node -> Node
-reduceFully = fixUnbounded (withoutRedundantEdges . reducePartially)
+reduceFully = fixUnbounded reducePartially
 -- reduceFully = fixUnbounded (reducePartially)
 
 checkSolution :: Term -> [Term] -> IO ()
@@ -272,7 +272,7 @@ reduceFullyAndLog = go 0
     hFlush stdout
     -- putStrLn $ renderDot $ toDot n
     -- print n
-    let n' = withoutRedundantEdges (reducePartially n)
+    let n' = reducePartially n
     if n == n' || i >= 30 then return n else go (i + 1) n'
 
 --------------------------------------------------------------------------------

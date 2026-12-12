@@ -598,8 +598,10 @@ reducePartially' = memo2 (NameTag "reducePartially'") go
     go :: EqConstraints -> Node -> Node
     go _            EmptyNode  = EmptyNode
     go _            (Mu n)     = Mu n
-    go inheritedEcs n@(Node _) = modifyNode n $ \es -> map (reduceChildren inheritedEcs)
-                                                       $ map (reduceEdgeIntersection inheritedEcs) es
+    go inheritedEcs n@(Node _) =
+      let !n' = modifyNode n $ \es -> map (reduceChildren inheritedEcs)
+                                    $ map (reduceEdgeIntersection inheritedEcs) es
+      in if n' == n then n else nodeDropRedundantEdges n'
     go _            (Rec _)    = error "reducePartially: unexpected Rec"
 
     reduceChildren :: EqConstraints -> Edge -> Edge
