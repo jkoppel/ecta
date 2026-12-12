@@ -5,6 +5,7 @@ module Utility.EquiJoin (
   , clusterByHash
   , hashJoin
   , mergeJoinGroups
+  , allRightGroupsSatisfy
   ) where
 
 import Control.Monad ( forM_, void )
@@ -109,3 +110,20 @@ mergeJoinGroups key onGroup xs@(x:_) ys@(y:_) =
     spanKey !k (z:zs) | key z == k = let (g, r) = spanKey k zs in (z:g, r)
     spanKey _  zs = ([], zs)
 {-# INLINE mergeJoinGroups #-}
+
+-- | Check that every key group in the second sorted list has a matching key group in the first
+--   sorted list satisfying @p g1 g2@.
+allRightGroupsSatisfy :: forall k a. Ord k => (a -> k) -> ([a] -> [a] -> Bool) -> [a] -> [a] -> Bool
+allRightGroupsSatisfy _ _ _  [] = True
+allRightGroupsSatisfy _ _ [] _  = False
+allRightGroupsSatisfy key p xs@(x:_) ys@(y:_) =
+  case compare k1 k2 of
+    GT -> False
+    LT -> allRightGroupsSatisfy key p (dropWhile (\z -> key z == k1) xs) ys
+    EQ -> let (g1, rest1) = span (\z -> key z == k1) xs
+              (g2, rest2) = span (\z -> key z == k2) ys
+          in p g1 g2 && allRightGroupsSatisfy key p rest1 rest2
+  where
+    !k1 = key x
+    !k2 = key y
+{-# INLINE allRightGroupsSatisfy #-}

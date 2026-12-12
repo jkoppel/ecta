@@ -53,7 +53,8 @@ import Control.Monad.State.Strict ( evalState, State, MonadState(..), modify' )
 import Data.Hashable ( hash, Hashable(..) )
 import qualified Data.HashMap.Strict as HashMap
 import qualified Data.IntSet as IntSet
-import Data.List ( inits, sort, tails )
+import Data.List ( inits, tails )
+import Data.List.Extra ( groupOn, nubSort )
 import Data.Maybe ( catMaybes )
 import Data.Monoid ( Sum(..), First(..) )
 import Data.Semigroup ( Max(..) )
@@ -257,38 +258,92 @@ doIntersect n1@(Node es1) n2@(Node es2)
 doIntersect n1 n2 = error $ "doIntersect: Unexpected " <> show n1 <> " " <> show n2
 
 
-nodeDropRedundantEdges :: Node -> Node
-nodeDropRedundantEdges (Node es) = Node $ dropRedundantEdges es
-nodeDropRedundantEdges n         = n
+---------------
+--- Subsumption checking
+---------------
+
+-- | Zero-allocation subsumption check: True iff @e2 <= e1@ (i.e. @intersectEdgeSameSymbol e1 e2 == e2@).
+--   PRECONDITION: @edgeSymbol e1 == edgeSymbol e2@.
+edgeSubsumes :: Edge -> Edge -> Bool
+edgeSubsumes e1 e2
+  | e1 == e2  = True
+  | otherwise = ecsSubsumes (edgeEcs e1) (edgeEcs e2)
+             && length cs1 == length cs2
+             && and (zipWith nodeSubsumes cs1 cs2)
+  where
+    cs1 = edgeChildren e1
+    cs2 = edgeChildren e2
+
+    ecsSubsumes :: EqConstraints -> EqConstraints -> Bool
+    ecsSubsumes EmptyConstraints _                = True
+    ecsSubsumes _                EmptyConstraints = False
+    ecsSubsumes ec1              ec2
+      | ec1 == ec2 = True
+      | otherwise  = combineEqConstraints ec1 ec2 == ec2
+
+-- | True iff @n2 <= n1@ (i.e. @intersect n1 n2 == n2@), without constructing intersection nodes.
+nodeSubsumes :: Node -> Node -> Bool
+nodeSubsumes n1 n2
+  | n1 == n2        = True
+  | n2 == EmptyNode = True
+  | n1 == EmptyNode = False
+nodeSubsumes n1 n2
+  | Set.null (freeVars n1) && Set.null (freeVars n2) = nodeSubsumesClosed n1 n2
+  | otherwise                                        = computeSubsumes n1 n2
+
+nodeSubsumesClosed :: Node -> Node -> Bool
+nodeSubsumesClosed = memo2ById nodeIdentity nodeIdentity (NameTag "nodeSubsumes") computeSubsumes
+{-# NOINLINE nodeSubsumesClosed #-}
+
+computeSubsumes :: Node -> Node -> Bool
+computeSubsumes (InternedNode nd1) (InternedNode nd2) =
+  allRightGroupsSatisfy (symbolId . edgeSymbol)
+                      (\g1 g2 -> all (\y -> any (`edgeSubsumes` y) g1) g2)
+                      (internedNodeEdges nd1)
+                      (internedNodeEdges nd2)
+computeSubsumes m@(InternedMu _) r@(InternedNode _) =
+  nodeSubsumes (unfoldOuterRec m) r
+computeSubsumes a b =
+  intersect a b == b
+
+---------------
+--- Redundant edge elimination
+---------------
 
 data RuleOutRes = Keep | RuledOutBy Edge
 
-dropRedundantEdges :: [Edge] -> [Edge]
-dropRedundantEdges origEs = concatMap reduceCluster $ {- traceShow (map (\es -> (length es, edgeSymbol $ head es)) clusters, length $ concatMap reduceCluster clusters)-} clusters
+nodeDropRedundantEdges :: Node -> Node
+nodeDropRedundantEdges n@(InternedNode nd) =
+  case internedNodeEdges nd of
+    es@(_:_:_) -> let es' = dropRedundantEdges es
+                  in if length es' == length es then n else mkNodePreSorted es'
+    _          -> n
+nodeDropRedundantEdges n = n
+
+-- | Drop redundant edges within a single same-symbol cluster.
+reduceEdgeCluster :: [Edge] -> [Edge]
+reduceEdgeCluster []     = []
+reduceEdgeCluster [x]    = [x]
+reduceEdgeCluster (e:xs) = case ruleOut e xs of
+                             (RuledOutBy e', xs') -> reduceEdgeCluster (e':xs')
+                             (Keep,          xs') -> e : reduceEdgeCluster xs'
   where
-    clusters = map (nubByIdSinglePass edgeId) $ clusterByHash (hash . edgeSymbol) origEs
-
-    reduceCluster :: [Edge] -> [Edge]
-    reduceCluster []     = []
-    reduceCluster (e:es) = case ruleOut e es of
-                             -- Optimization: If e' > e, likely to be greater than other things;
-                             -- move it to front and rule out more stuff next iteration.
-                             --
-                             -- No noticeable difference in overall wall clock time (7/2/21),
-                             -- but a few % reduction in calls to intersectEdgeSameSymbol
-                             (RuledOutBy e', es') -> reduceCluster (e':es')
-                             (Keep, es') -> e : reduceCluster es'
-
     ruleOut :: Edge -> [Edge] -> (RuleOutRes, [Edge])
     ruleOut _ []     = (Keep, [])
-    ruleOut e (x:xs) = let e' = intersectEdgeSameSymbol e x in
-                       if e' == x then
-                         ruleOut e xs
-                       else if e' == e then
-                         (RuledOutBy x, xs)
-                       else
-                         let (res, notRuledOut) = ruleOut e xs
-                         in (res, x : notRuledOut)
+    ruleOut e' (x:rest)
+      | edgeSubsumes e' x = ruleOut e' rest
+      | edgeSubsumes x e' = (RuledOutBy x, rest)
+      | otherwise         = let (res, notRuledOut) = ruleOut e' rest
+                            in (res, x : notRuledOut)
+
+-- | Drop redundant edges.
+--   PRECONDITION: input is sorted by 'Ord Edge' (grouped contiguously by 'symbolId') and deduplicated.
+dropRedundantEdges :: [Edge] -> [Edge]
+dropRedundantEdges = concatMap reduceEdgeCluster . groupOn (symbolId . edgeSymbol)
+
+---------------
+--- Edge intersection
+---------------
 
 -- | Linear merge-join over two edge lists sorted by @symbolId . edgeSymbol@,
 --   deduplicating and dropping redundant edges per symbol group before interning the Node.
@@ -300,7 +355,7 @@ mergeJoinEdges f = mergeJoinGroups (symbolId . edgeSymbol) joinGroup
       case [r | x <- g1, y <- g2, let !r = f x y, not (any (== EmptyNode) (edgeChildren r))] of
         []  -> []
         [x] -> [x]
-        xs  -> sort (dropRedundantEdges xs)
+        xs  -> reduceEdgeCluster (nubSort xs)
 
 intersectEdge :: Edge -> Edge -> Maybe Edge
 intersectEdge e1 e2
@@ -444,6 +499,7 @@ intersectOpenEdge = memo (NameTag "intersectOpenEdge") (\(dom, l, r) -> onEdge d
 union :: [Node] -> Node
 union ns = case filter (/= EmptyNode) ns of
              []  -> EmptyNode
+             [n] -> n
              ns' -> Node (concat $ map nodeEdges ns')
 
 ----------------------
@@ -516,10 +572,7 @@ instance Pathable [Node] Node where
 ------------------------------------
 
 withoutRedundantEdges :: Node -> Node
-withoutRedundantEdges n = mapNodes dropReds n
-  where
-    dropReds (Node es) = Node (dropRedundantEdges es)
-    dropReds x         = x
+withoutRedundantEdges = mapNodes nodeDropRedundantEdges
 
 ---------------
 --- Reducing Equality Constraints
