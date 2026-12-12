@@ -517,13 +517,21 @@ modifyEdgeChild p f e = case modifyAtMaybe p f (edgeChildren e) of
                           Just cs' -> setChildren e cs'
 
 requirePath :: Path -> Node -> Node
-requirePath EmptyPath       n         = n
-requirePath _               EmptyNode = EmptyNode
-requirePath p               n@(Mu _)  = requirePath p (unfoldOuterRec n)
-requirePath (ConsPath p ps) n@(Node _) =
-  modifyNode n $ map (modifyEdgeChild p (requirePath ps))
-               . filter (\e -> length (edgeChildren e) > p)
-requirePath _               (Rec _)   = error "requirePath: unexpected Rec"
+requirePath EmptyPath       n                = n
+requirePath _               EmptyNode        = EmptyNode
+requirePath p               n@(InternedMu _) = requirePath p (unfoldOuterRec n)
+requirePath path'@(ConsPath _ _) n@(InternedNode _) = requirePathMemo path' n
+requirePath _               (Rec _)          = error "requirePath: unexpected Rec"
+
+requirePathMemo :: Path -> Node -> Node
+requirePathMemo = memo2 (NameTag "requirePath") goPath
+  where
+    goPath :: Path -> Node -> Node
+    goPath (ConsPath p ps) n@(InternedNode _) =
+      modifyNode n $ map (modifyEdgeChild p (requirePath ps))
+                   . filter (\e -> length (edgeChildren e) > p)
+    goPath _ n = n
+{-# NOINLINE requirePathMemo #-}
 
 requirePathList :: Path -> [Node] -> [Node]
 requirePathList EmptyPath       ns = ns
