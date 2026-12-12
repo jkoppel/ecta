@@ -530,6 +530,24 @@ requirePathList EmptyPath       ns = ns
 requirePathList (ConsPath p ps) ns = modifyAt p (requirePath ps) ns
 
 ---------------
+--- Single-step path lookup
+---------------
+
+getPathStep :: Int -> Node -> Node
+getPathStep _ EmptyNode          = EmptyNode
+getPathStep i n@(InternedMu _)   = getPathStep i (unfoldOuterRec n)
+getPathStep i n@(InternedNode _) = getPathStepMemo i n
+getPathStep i n = error $ "getPathStep: unexpected node " <> show n <> " at index " <> show i
+
+getPathStepMemo :: Int -> Node -> Node
+getPathStepMemo = memo2ById id nodeIdentity (NameTag "getPathStep") go
+  where
+    go :: Int -> Node -> Node
+    go i (InternedNode nd) = union (catMaybes [edgeChildren e ^? ix i | e <- internedNodeEdges nd])
+    go _ n                 = n
+{-# NOINLINE getPathStepMemo #-}
+
+---------------
 --- Pathable instances
 ---------------
 
@@ -538,12 +556,7 @@ instance Pathable Node Node where
 
   getPath _                EmptyNode = EmptyNode
   getPath EmptyPath        n         = n
-  getPath p                n@(Mu _)  = getPath p (unfoldOuterRec n)
-  getPath (ConsPath p ps) (Node es)  = union $ map (getPath ps) (catMaybes (map goEdge es))
-    where
-      goEdge :: Edge -> Maybe Node
-      goEdge (Edge _ ns) = ns ^? ix p
-  getPath p                n         = error $ "getPath: unexpected path " <> show p <> " for node " <> show n
+  getPath (ConsPath p ps)  n         = getPath ps (getPathStep p n)
 
   getAllAtPath _               EmptyNode = []
   getAllAtPath EmptyPath       n         = [n]
