@@ -23,6 +23,7 @@ module Data.Memoization (
 
 import Data.Hashable ( Hashable(..) )
 import qualified Data.HashTable.IO as HT
+import qualified Data.HashTable.IntPair as IntPair
 import Data.Text ( Text )
 import GHC.Generics ( Generic )
 import GHC.IO ( unsafeDupablePerformIO )
@@ -178,24 +179,34 @@ memo2 tag f = memo tag (memo (mkInnerTag tag) . f)
 ---- ID-pair memoization
 --------------
 
-data IdPair = IdPair {-# UNPACK #-} !Int {-# UNPACK #-} !Int
-  deriving ( Eq )
-
-instance Hashable IdPair where
-  hashWithSalt s (IdPair i j) = s `hashWithSalt` i `hashWithSalt` j
-  {-# INLINE hashWithSalt #-}
-
 memo2ByIdIO :: forall a b c. (a -> Int) -> (b -> Int) -> MemoCacheTag -> (a -> b -> c) -> IO (a -> b -> IO c)
+#ifdef PROFILE_CACHES
 memo2ByIdIO idA idB tag f = do
-    ht :: HT.BasicHashTable IdPair c <- HT.new
-    cache <- initMetrics tag (AnyHashTable ht)
-    return $ \a b -> lookupOrInsert ht cache (IdPair (idA a) (idB b)) (f a b)
+    ht :: IntPair.IntPairTable c <- IntPair.new
+    cache <- initMetrics tag (AnyIntPairTable ht)
+    return $ \a b -> do
+      let !k1 = idA a
+          !k2 = idB b
+      bumpQueryCount cache
+      v <- IntPair.lookup ht k1 k2
+      case v of
+        Just r  -> return r
+        Nothing -> do bumpMissCount cache
+                      let r = f a b
+                      IntPair.insert ht k1 k2 r
+                      return r
+#else
+memo2ByIdIO idA idB _ f = do
+    ht :: IntPair.IntPairTable c <- IntPair.new
+    return $ \a b -> IntPair.lookupOrInsert ht (idA a) (idB b) (f a b)
+#endif
+{-# INLINE memo2ByIdIO #-}
 
 -- | Memoize a two-argument function whose arguments have unique integer IDs.
 memo2ById :: (a -> Int) -> (b -> Int) -> MemoCacheTag -> (a -> b -> c) -> a -> b -> c
 memo2ById idA idB tag f = let f' = unsafePerformIO (memo2ByIdIO idA idB tag f)
                           in \a b -> unsafeDupablePerformIO (f' a b)
-{-# NOINLINE memo2ById #-}
+{-# INLINE memo2ById #-}
 
 --------------
 ---- Inverse memoization
