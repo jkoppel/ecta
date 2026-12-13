@@ -35,6 +35,7 @@ library
       Application.TermSearch.TermSearch
       Application.TermSearch.Type
       Application.TermSearch.Utils
+      Control.Monad.Logic.State
       Data.ECTA
       Data.ECTA.Internal.ECTA.Enumeration
       Data.ECTA.Internal.ECTA.Operations

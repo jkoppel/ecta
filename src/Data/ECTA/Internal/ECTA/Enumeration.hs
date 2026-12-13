@@ -42,7 +42,6 @@ module Data.ECTA.Internal.ECTA.Enumeration (
   ) where
 
 import Control.Monad ( forM_, guard )
-import Control.Monad.State.Strict ( StateT(..) )
 import qualified Data.IntMap as IntMap
 import Data.Maybe ( fromMaybe, isJust )
 import Data.Monoid ( Any(..) )
@@ -58,6 +57,7 @@ import qualified Pipes.Prelude as Pipes
 
 import Data.List.Index ( imapM )
 
+import Control.Monad.Logic.State ( StateLogic, choose, evalStateLogic, runStateLogic )
 import Data.ECTA.Internal.ECTA.Operations
 import Data.ECTA.Internal.ECTA.Type
 import Data.ECTA.Paths
@@ -159,10 +159,11 @@ initEnumerationState n = let (uvg, uv) = UnionFind.nextUVar UnionFind.initUVarGe
 ---------------------
 
 
-type EnumerateM = StateT EnumerationState []
+type EnumerateM = StateLogic EnumerationState
 
 runEnumerateM :: EnumerateM a -> EnumerationState -> [(a, EnumerationState)]
-runEnumerateM = runStateT
+runEnumerateM = runStateLogic
+{-# INLINE runEnumerateM #-}
 
 
 ---------------------
@@ -263,13 +264,18 @@ refreshReferencedUVars = do
 ---------------------
 
 enumerateNode :: Seq SuspendedConstraint -> Node -> EnumerateM TermFragment
-enumerateNode _   EmptyNode = mzero
-enumerateNode scs n         =
+enumerateNode _              EmptyNode = mzero
+enumerateNode Sequence.Empty n         =
+  case n of
+    Mu _    -> TermFragmentUVar <$> addUVarValue (Just n)
+    Node es -> enumerateEdge Sequence.Empty =<< choose es
+    _       -> error $ "enumerateNode: unexpected node " <> show n
+enumerateNode scs            n         =
   let (hereConstraints, descendantConstraints) = Sequence.partition (\(SuspendedConstraint pt _) -> isTerminalPathTrie pt) scs
   in case hereConstraints of
        Sequence.Empty -> case n of
                            Mu _    -> TermFragmentUVar <$> addUVarValue (Just n)
-                           Node es -> enumerateEdge scs =<< lift es
+                           Node es -> enumerateEdge scs =<< choose es
                            _       -> error $ "enumerateNode: unexpected node " <> show n
 
        (x :<| xs)     -> do reps <- mapM (getUVarRepresentative . scGetUVar) hereConstraints
@@ -282,12 +288,21 @@ enumerateNode scs n         =
 
 enumerateEdge :: Seq SuspendedConstraint -> Edge -> EnumerateM TermFragment
 enumerateEdge scs e = do
-  let highestConstraintIndex = getMax $ foldMap (\sc -> Max $ fromMaybe (-1) $ getMaxNonemptyIndex $ scGetPathTrie sc) scs
-  guard $ highestConstraintIndex < length (edgeChildren e)
+  let cs = edgeChildren e
+  case scs of
+    Sequence.Empty -> return ()
+    _              -> do
+      let highestConstraintIndex = getMax $ foldMap (\sc -> Max $ fromMaybe (-1) $ getMaxNonemptyIndex $ scGetPathTrie sc) scs
+      guard $ highestConstraintIndex < length cs
 
-  newScs <- Sequence.fromList <$> mapM pecToSuspendedConstraint (unsafeGetEclasses $ edgeEcs e)
-  let scs' = scs <> newScs
-  TermFragmentNode (edgeSymbol e) <$> imapM (\i n -> enumerateNode (descendScs i scs') n) (edgeChildren e)
+  let eclasses = unsafeGetEclasses (edgeEcs e)
+  scs' <- if null eclasses then return scs
+          else do
+            newScs <- Sequence.fromList <$> mapM pecToSuspendedConstraint eclasses
+            return (scs <> newScs)
+  case scs' of
+    Sequence.Empty -> TermFragmentNode (edgeSymbol e) <$> mapM (enumerateNode Sequence.Empty) cs
+    _              -> TermFragmentNode (edgeSymbol e) <$> imapM (\i n -> enumerateNode (descendScs i scs') n) cs
 
 
 ---------------------
@@ -386,13 +401,13 @@ expandUVar uv = do UVarEnumerated t <- getUVarValue uv
 ---------------------
 
 getAllTruncatedTerms :: Node -> [Term]
-getAllTruncatedTerms n = map (termFragToTruncatedTerm . fst) $
-                         flip runEnumerateM (initEnumerationState n) $ do
+getAllTruncatedTerms n = map termFragToTruncatedTerm $
+                         flip evalStateLogic (initEnumerationState n) $ do
                            enumerateFully
                            getTermFragForUVar (intToUVar 0)
 
 getAllTerms :: Node -> [Term]
-getAllTerms n = map fst $ flip runEnumerateM (initEnumerationState n) $ do
+getAllTerms n = flip evalStateLogic (initEnumerationState n) $ do
                   enumerateFully
                   expandUVar (intToUVar 0)
 
