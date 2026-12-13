@@ -93,6 +93,7 @@ library
     , base >=4.13 && <5
     , cmdargs
     , containers
+    , data-ordlist
     , equivalence >=0.4.1
     , extra
     , fgl
