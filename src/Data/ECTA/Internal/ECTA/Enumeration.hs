@@ -43,10 +43,10 @@ module Data.ECTA.Internal.ECTA.Enumeration (
 
 import Control.Monad ( forM_, guard )
 import qualified Data.IntMap as IntMap
-import Data.Maybe ( fromMaybe, isJust )
+import Data.List ( partition )
+import Data.Maybe ( isJust )
 import Data.Monoid ( Any(..) )
-import Data.Semigroup ( Max(..) )
-import           Data.Sequence ( Seq((:<|), (:|>)) )
+import           Data.Sequence ( Seq((:|>)) )
 import qualified Data.Sequence as Sequence
 import Control.Monad.Identity ( Identity )
 
@@ -54,8 +54,6 @@ import Control.Lens ( use, ix, (%=), (.=) )
 import Control.Lens.TH ( makeLenses )
 import           Pipes
 import qualified Pipes.Prelude as Pipes
-
-import Data.List.Index ( imapM )
 
 import Control.Monad.Logic.State ( StateLogic, choose, evalStateLogic, runStateLogic )
 import Data.ECTA.Internal.ECTA.Operations
@@ -98,17 +96,23 @@ scGetPathTrie (SuspendedConstraint pt _) = pt
 scGetUVar :: SuspendedConstraint -> UVar
 scGetUVar (SuspendedConstraint _ uv) = uv
 
-descendScs :: Int -> Seq SuspendedConstraint -> Seq SuspendedConstraint
-descendScs i scs = Sequence.filter (not . isEmptyPathTrie . scGetPathTrie)
-                   $ fmap (\(SuspendedConstraint pt uv) -> SuspendedConstraint (pathTrieDescend pt i) uv)
-                          scs
+descendScs :: Int -> [SuspendedConstraint] -> [SuspendedConstraint]
+descendScs !i = go
+  where
+    go :: [SuspendedConstraint] -> [SuspendedConstraint]
+    go [] = []
+    go (SuspendedConstraint pt uv : rest) =
+      let !pt' = pathTrieDescend pt i
+      in if isEmptyPathTrie pt' then go rest
+         else SuspendedConstraint pt' uv : go rest
+{-# INLINE descendScs #-}
 
 -----------------------
 ------- UVarValue
 -----------------------
 
 data UVarValue = UVarUnenumerated { contents    :: !(Maybe Node)
-                                  , constraints :: !(Seq SuspendedConstraint)
+                                  , constraints :: ![SuspendedConstraint]
                                   }
                | UVarEnumerated   { termFragment :: !TermFragment }
                | UVarEliminated
@@ -120,7 +124,7 @@ intersectUVarValue (UVarUnenumerated mn1 scs1) (UVarUnenumerated mn2 scs2) =
                       (Nothing, x      ) -> x
                       (x,       Nothing) -> x
                       (Just n1, Just n2) -> Just (intersect n1 n2)
-      newConstraints = scs1 <> scs2
+      newConstraints = scs1 ++ scs2
   in UVarUnenumerated newContents newConstraints
 
 intersectUVarValue UVarEliminated            _                         = error "intersectUVarValue: Unexpected UVarEliminated"
@@ -146,7 +150,7 @@ initEnumerationState :: Node -> EnumerationState
 initEnumerationState n = let (uvg, uv) = UnionFind.nextUVar UnionFind.initUVarGen
                          in EnumerationState uvg
                                              (UnionFind.withInitialValues [uv])
-                                             (Sequence.singleton (UVarUnenumerated (Just n) Sequence.Empty))
+                                             (Sequence.singleton (UVarUnenumerated (Just n) []))
 
 
 
@@ -178,7 +182,7 @@ nextUVar = do c <- use uvarCounter
 
 addUVarValue :: Maybe Node -> EnumerateM UVar
 addUVarValue x = do uv <- nextUVar
-                    uvarValues %= (:|> (UVarUnenumerated x Sequence.Empty))
+                    uvarValues %= (:|> (UVarUnenumerated x []))
                     return uv
 
 getUVarValue :: UVar -> EnumerateM UVarValue
@@ -225,7 +229,7 @@ assimilateUvarVal uvTarg uvSrc
       uvarValues.(ix $ uvarToInt uvSrc)  .= UVarEliminated
 
 
-mergeNodeIntoUVarVal :: UVar -> Node -> Seq SuspendedConstraint -> EnumerateM ()
+mergeNodeIntoUVarVal :: UVar -> Node -> [SuspendedConstraint] -> EnumerateM ()
 mergeNodeIntoUVarVal uv n scs = do
   uv' <- getUVarRepresentative uv
   let idx = uvarToInt uv'
@@ -238,32 +242,55 @@ mergeNodeIntoUVarVal uv n scs = do
 -------- Core enumeration algorithm
 ---------------------
 
-enumerateNode :: Seq SuspendedConstraint -> Node -> EnumerateM TermFragment
+enumerateNode :: [SuspendedConstraint] -> Node -> EnumerateM TermFragment
 enumerateNode _   EmptyNode = mzero
+enumerateNode []  n         =
+  case n of
+    Mu _    -> TermFragmentUVar <$> addUVarValue (Just n)
+    Node es -> enumerateEdge [] =<< choose es
+    _       -> error $ "enumerateNode: unexpected node " <> show n
 enumerateNode scs n         =
-  let (hereConstraints, descendantConstraints) = Sequence.partition (\(SuspendedConstraint pt _) -> isTerminalPathTrie pt) scs
+  let (hereConstraints, descendantConstraints) = partition (\(SuspendedConstraint pt _) -> isTerminalPathTrie pt) scs
   in case hereConstraints of
-       Sequence.Empty -> case n of
-                           Mu _    -> TermFragmentUVar <$> addUVarValue (Just n)
-                           Node es -> enumerateEdge scs =<< choose es
-                           _       -> error $ "enumerateNode: unexpected node " <> show n
+       []       -> case n of
+                     Mu _    -> TermFragmentUVar <$> addUVarValue (Just n)
+                     Node es -> enumerateEdge scs =<< choose es
+                     _       -> error $ "enumerateNode: unexpected node " <> show n
 
-       (x :<| xs)     -> do reps <- mapM (getUVarRepresentative . scGetUVar) hereConstraints
-                            forM_ xs $ \sc -> uvarRepresentative %= UnionFind.union (scGetUVar x) (scGetUVar sc)
-                            uv <- getUVarRepresentative (scGetUVar x)
-                            mapM_ (assimilateUvarVal uv) reps
+       (x : xs) -> do reps <- mapM (getUVarRepresentative . scGetUVar) hereConstraints
+                      forM_ xs $ \sc -> uvarRepresentative %= UnionFind.union (scGetUVar x) (scGetUVar sc)
+                      uv <- getUVarRepresentative (scGetUVar x)
+                      mapM_ (assimilateUvarVal uv) reps
 
-                            mergeNodeIntoUVarVal uv n descendantConstraints
-                            return $ TermFragmentUVar uv
+                      mergeNodeIntoUVarVal uv n descendantConstraints
+                      return $ TermFragmentUVar uv
 
-enumerateEdge :: Seq SuspendedConstraint -> Edge -> EnumerateM TermFragment
+enumerateEdge :: [SuspendedConstraint] -> Edge -> EnumerateM TermFragment
 enumerateEdge scs e = do
-  let highestConstraintIndex = getMax $ foldMap (\sc -> Max $ fromMaybe (-1) $ getMaxNonemptyIndex $ scGetPathTrie sc) scs
-  guard $ highestConstraintIndex < length (edgeChildren e)
+  let cs = edgeChildren e
+  case scs of
+    [] -> return ()
+    _  -> do
+      let !numChildren = length cs
+      guard $ all (\sc -> case getMaxNonemptyIndex (scGetPathTrie sc) of
+                            Nothing -> True
+                            Just m  -> m < numChildren) scs
 
-  newScs <- Sequence.fromList <$> mapM pecToSuspendedConstraint (unsafeGetEclasses $ edgeEcs e)
-  let scs' = scs <> newScs
-  TermFragmentNode (edgeSymbol e) <$> imapM (\i n -> enumerateNode (descendScs i scs') n) (edgeChildren e)
+  let eclasses = unsafeGetEclasses (edgeEcs e)
+  scs' <- if null eclasses then return scs
+          else do
+            newScs <- mapM pecToSuspendedConstraint eclasses
+            return (scs ++ newScs)
+  case scs' of
+    [] -> TermFragmentNode (edgeSymbol e) <$> mapM (enumerateNode []) cs
+    _  -> TermFragmentNode (edgeSymbol e) <$> goChildren 0 scs' cs
+  where
+    goChildren :: Int -> [SuspendedConstraint] -> [Node] -> EnumerateM [TermFragment]
+    goChildren _ _    []     = return []
+    goChildren !i scs' (c:cs) = do
+      t  <- enumerateNode (descendScs i scs') c
+      ts <- goChildren (i + 1) scs' cs
+      return (t : ts)
 
 
 ---------------------
@@ -280,7 +307,7 @@ firstExpandableUVar = do
     candidateMaps <- mapM (\i -> do rep <- getUVarRepresentative (intToUVar i)
                                     v <- getUVarValue rep
                                     case v of
-                                        (UVarUnenumerated (Just (Mu _)) Sequence.Empty) -> return IntMap.empty
+                                        (UVarUnenumerated (Just (Mu _)) []) -> return IntMap.empty
                                         (UVarUnenumerated (Just (Mu _)) _             ) -> return $ IntMap.singleton (uvarToInt rep) (Any False)
                                         (UVarUnenumerated (Just _)      _)              -> return $ IntMap.singleton (uvarToInt rep) (Any False)
                                         _                                               -> return IntMap.empty)
