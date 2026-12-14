@@ -71,6 +71,7 @@ library:
   source-dirs: src
   dependencies:
     - array
+    - data-ordlist
     - equivalence >= 0.4.1
     - extra
     - fgl
