@@ -675,7 +675,7 @@ reducePartiallyMemo = memo2ById eqConstraintsId nodeIdentity (NameTag "reducePar
     go ecs node@(Node _) =
       let !n' = modifyNode node $ \es -> map (reduceChildren ecs)
                                        $ map (reduceEdgeIntersection ecs) es
-      in if n' == node then node else nodeDropRedundantEdges n'
+      in nodeDropRedundantEdges n'
     go _   _             = error "reducePartially: unexpected non-Node"
 
     reduceChildren :: EqConstraints -> Edge -> Edge

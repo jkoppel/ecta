@@ -303,6 +303,12 @@ spec = do
       take 2 (naiveDenotation nat) `shouldBe`
         [Term "zero_reg" [], Term "succ_reg" [Term "zero_reg" []]]
 
+    it "reduceFully prunes redundant edges on unchanged nodes" $ do
+      let a  = Node [Edge "a" []]
+          ab = Node [Edge "a" [], Edge "b" []]
+          n  = Node [Edge "f" [a], Edge "f" [ab]]
+      length (getAllTerms (reduceFully n)) `shouldBe` 2
+
 -------------------------------------
 --- Example inputs for the intersection tests
 -------------------------------------
