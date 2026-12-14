@@ -317,7 +317,7 @@ nodeDropRedundantEdges :: Node -> Node
 nodeDropRedundantEdges n@(InternedNode nd) =
   case internedNodeEdges nd of
     es@(_:_:_) -> let es' = dropRedundantEdges es
-                  in if length es' == length es then n else mkNodePreSorted es'
+                  in if length es' == length es then n else Node es'
     _          -> n
 nodeDropRedundantEdges n = n
 
@@ -360,7 +360,7 @@ mergeJoinEdges f = mergeJoinGroups (symbolId . edgeSymbol) joinGroup
 
 intersectInternedNodes :: (Edge -> Edge -> Edge) -> InternedNode -> InternedNode -> Node
 intersectInternedNodes f nd1 nd2 =
-  mkNodePreSorted $ mergeJoinEdges f (internedNodeEdges nd1) (internedNodeEdges nd2)
+  Node $ mergeJoinEdges f (internedNodeEdges nd1) (internedNodeEdges nd2)
 {-# INLINE intersectInternedNodes #-}
 
 intersectEdge :: Edge -> Edge -> Maybe Edge
@@ -547,7 +547,7 @@ union :: [Node] -> Node
 union ns = case filter (/= EmptyNode) ns of
              []  -> EmptyNode
              [n] -> n
-             ns' -> mkNodePreSorted (Ordered.unionAll (sortOn head (filter (not . null) (map nodeEdges ns'))))
+             ns' -> Node (Ordered.unionAll (sortOn head (filter (not . null) (map nodeEdges ns'))))
 
 ----------------------
 ------ Path operations
