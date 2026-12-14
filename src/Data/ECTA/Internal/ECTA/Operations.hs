@@ -54,7 +54,7 @@ import Data.Hashable ( hash, Hashable(..) )
 import qualified Data.HashMap.Strict as HashMap
 import qualified Data.IntSet as IntSet
 import Data.List.Extended ( foldlMaybe, modifyAt, modifyAtMaybe )
-import Data.List.Extra ( groupOn, nubSort )
+import Data.List.Extra ( groupOn, nubSort, sortOn )
 import qualified Data.List.Ordered as Ordered
 import Data.Maybe ( catMaybes, fromMaybe )
 import Data.Monoid ( Sum(..), First(..) )
@@ -501,7 +501,7 @@ union :: [Node] -> Node
 union ns = case filter (/= EmptyNode) ns of
              []  -> EmptyNode
              [n] -> n
-             ns' -> mkNodePreSorted (Ordered.unionAll (map nodeEdges ns'))
+             ns' -> mkNodePreSorted (Ordered.unionAll (sortOn head (filter (not . null) (map nodeEdges ns'))))
 
 ----------------------
 ------ Path operations
