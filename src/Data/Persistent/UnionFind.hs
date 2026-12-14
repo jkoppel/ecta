@@ -18,10 +18,9 @@ module Data.Persistent.UnionFind (
   , withInitialValues
   , union
   , find
+  , findPure
   ) where
 
-import Control.Monad.State.Strict ( State, runState, execState, get, put, modify' )
-import Data.Coerce ( coerce )
 import Data.IntMap.Strict ( IntMap )
 import qualified Data.IntMap.Strict as IntMap
 
@@ -39,7 +38,8 @@ initUVarGen :: UVarGen
 initUVarGen = UVarGen 0
 
 nextUVar :: UVarGen -> (UVarGen, UVar)
-nextUVar (UVarGen n) = (UVarGen (n+1), UVar n)
+nextUVar (UVarGen !n) = (UVarGen (n+1), UVar n)
+{-# INLINE nextUVar #-}
 
 
 ---------------------------
@@ -51,9 +51,11 @@ newtype UVar = UVar Int
 
 uvarToInt :: UVar -> Int
 uvarToInt (UVar i) = i
+{-# INLINE uvarToInt #-}
 
 intToUVar :: Int -> UVar
 intToUVar = UVar
+{-# INLINE intToUVar #-}
 
 ---------------------------
 -------- Union-find data structure
@@ -66,37 +68,49 @@ empty :: UnionFind
 empty = UnionFind IntMap.empty
 
 withInitialValues :: [UVar] -> UnionFind
-withInitialValues uvs = UnionFind $ IntMap.fromList $ map (,-1) $ coerce uvs
+withInitialValues _ = empty
 
 ---------------------------
 -------- Union-find operations
 ---------------------------
 
+-- | Read-only representative lookup with zero allocation.
+findPure :: UVar -> UnionFind -> UVar
+findPure (UVar !k) (UnionFind m) = UVar (go k)
+  where
+    go :: Int -> Int
+    go !i = case IntMap.lookup i m of
+              Just !x | x >= 0 -> go x
+              _                -> i
+{-# INLINE findPure #-}
+
+findWithNegSize :: Int -> IntMap Int -> (Int, Int, IntMap Int)
+findWithNegSize !i m =
+  case IntMap.lookup i m of
+    Nothing -> (i, -1, m)
+    Just !x
+      | x < 0     -> (i, x, m)
+      | otherwise ->
+          case IntMap.lookup x m of
+            Nothing          -> (x, -1, m)
+            Just !y | y < 0  -> (x, y, m)
+            _                ->
+              let (!rep, !sz, !m') = findWithNegSize x m
+              in (rep, sz, IntMap.insert i rep m')
+
 union :: UVar -> UVar -> UnionFind -> UnionFind
-union uv1 uv2 uf
-   | otherwise   = flip execState uf $ do
-                     (uv1Rep, negativeUv1Size) <- findWithNegSize uv1
-                     (uv2Rep, negativeUv2Size) <- findWithNegSize uv2
-                     if uv1Rep == uv2Rep then
-                       return ()
-                      else if negativeUv1Size > negativeUv2Size then
-                       do modify' (coerce (IntMap.insert @Int) uv1Rep uv2Rep)
-                          modify' (coerce (IntMap.insert @Int) uv2Rep (negativeUv1Size + negativeUv2Size))
-                      else
-                       do modify' (coerce (IntMap.insert @Int) uv2Rep uv1Rep)
-                          modify' (coerce (IntMap.insert @Int) uv1Rep (negativeUv1Size + negativeUv2Size))
-
-findWithNegSize :: UVar -> State UnionFind (UVar, Int)
-findWithNegSize uv = do
-  m <- get
-  case coerce (IntMap.lookup @Int) uv m of
-    Nothing -> put (coerce (IntMap.insert @Int) uv (-1 :: Int) m) >> return (uv, -1)
-    Just x
-       | x < 0     -> return (uv, x)
-       | otherwise -> do (rep,size) <- findWithNegSize (UVar x)
-                         put (coerce (IntMap.insert @Int) uv rep m)
-                         return (rep, size)
-
+union (UVar !uv1) (UVar !uv2) (UnionFind m0) =
+  let (!rep1, !negSz1, !m1) = findWithNegSize uv1 m0
+      (!rep2, !negSz2, !m2) = findWithNegSize uv2 m1
+  in if rep1 == rep2 then
+       UnionFind m2
+     else if negSz1 > negSz2 then
+       UnionFind (IntMap.insert rep2 (negSz1 + negSz2) (IntMap.insert rep1 rep2 m2))
+     else
+       UnionFind (IntMap.insert rep1 (negSz1 + negSz2) (IntMap.insert rep2 rep1 m2))
 
 find :: UVar -> UnionFind -> (UVar, UnionFind)
-find uv uf = coerce runState (fst <$> findWithNegSize uv) uf
+find (UVar !i) (UnionFind m) =
+  let (!rep, _, !m') = findWithNegSize i m
+  in (UVar rep, UnionFind m')
+{-# INLINE find #-}
