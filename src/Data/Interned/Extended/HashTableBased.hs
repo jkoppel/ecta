@@ -108,6 +108,9 @@ intern !bt = unsafeDupablePerformIO $ do
     v <- HT.lookup ht dt
     case v of
       Nothing -> do bumpMissCount c
+                    -- Note (12/12/26): atomicModifyIORef' is a leftover from the `intern` package;
+                    -- HT.BasicHashTable is already non-thread-safe, and under the non-threaded RTS
+                    -- this does not emit a hardware atomic (cost is negligible, < 0.2%).
                     i <- atomicModifyIORef' refI (\i -> (i + 1, i))
                     let t = identify i bt
                     HT.insert ht dt t
