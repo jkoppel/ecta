@@ -41,16 +41,15 @@ module Data.ECTA.Internal.ECTA.Enumeration (
   , naiveDenotation
   ) where
 
-import Control.Monad ( forM_, guard )
-import qualified Data.IntMap as IntMap
-import Data.List ( partition )
-import Data.Maybe ( isJust )
+import Control.Monad ( guard )
+import Data.IntMap.Strict ( IntMap )
+import qualified Data.IntMap.Strict as IntMap
 import Data.Monoid ( Any(..) )
-import           Data.Sequence ( Seq((:|>)) )
-import qualified Data.Sequence as Sequence
+import Data.List ( foldl', partition )
+import Data.Maybe ( isJust )
 import Control.Monad.Identity ( Identity )
 
-import Control.Lens ( use, ix, (%=), (.=) )
+import Control.Lens ( use, (.~), (%~), (%=), (.=) )
 import Control.Lens.TH ( makeLenses )
 import           Pipes
 import qualified Pipes.Prelude as Pipes
@@ -72,7 +71,7 @@ import Data.Text.Extended.Pretty
 ---------------------------------------------------------------------------
 
 data TermFragment = TermFragmentNode !Symbol ![TermFragment]
-                  | TermFragmentUVar UVar
+                  | TermFragmentUVar !UVar
   deriving ( Eq, Ord, Show )
 
 termFragToTruncatedTerm :: TermFragment -> Term
@@ -137,9 +136,9 @@ intersectUVarValue _                         _                         = error "
 -----------------------
 
 data EnumerationState = EnumerationState {
-    _uvarCounter        :: UVarGen
-  , _uvarRepresentative :: UnionFind
-  , _uvarValues         :: Seq UVarValue
+    _uvarCounter        :: !UVarGen
+  , _uvarRepresentative :: !UnionFind
+  , _uvarValues         :: !(IntMap UVarValue)
   }
   deriving ( Eq, Ord, Show )
 
@@ -150,7 +149,7 @@ initEnumerationState :: Node -> EnumerationState
 initEnumerationState n = let (uvg, uv) = UnionFind.nextUVar UnionFind.initUVarGen
                          in EnumerationState uvg
                                              (UnionFind.withInitialValues [uv])
-                                             (Sequence.singleton (UVarUnenumerated (Just n) []))
+                                             (IntMap.singleton (uvarToInt uv) (UVarUnenumerated (Just n) []))
 
 
 
@@ -174,22 +173,18 @@ runEnumerateM = runStateLogic
 -------- UVar accessors
 ---------------------
 
-nextUVar :: EnumerateM UVar
-nextUVar = do c <- use uvarCounter
-              let (c', uv) = UnionFind.nextUVar c
-              uvarCounter .= c'
-              return uv
-
 addUVarValue :: Maybe Node -> EnumerateM UVar
-addUVarValue x = do uv <- nextUVar
-                    uvarValues %= (:|> (UVarUnenumerated x []))
-                    return uv
+addUVarValue x = do
+  c <- use uvarCounter
+  let (!c', !uv) = UnionFind.nextUVar c
+  id %= (uvarCounter .~ c') . (uvarValues %~ IntMap.insert (uvarToInt uv) (UVarUnenumerated x []))
+  return uv
 
 getUVarValue :: UVar -> EnumerateM UVarValue
-getUVarValue uv = do uv' <- getUVarRepresentative uv
-                     let idx = uvarToInt uv'
-                     values <- use uvarValues
-                     return $ Sequence.index values idx
+getUVarValue uv = do
+  uf   <- use uvarRepresentative
+  vals <- use uvarValues
+  return $ vals IntMap.! uvarToInt (UnionFind.findPure uv uf)
 
 getTermFragForUVar :: UVar -> EnumerateM TermFragment
 getTermFragForUVar uv =  termFragment <$> getUVarValue uv
@@ -215,27 +210,30 @@ pecToSuspendedConstraint pec = do uv <- addUVarValue Nothing
 
 assimilateUvarVal :: UVar -> UVar -> EnumerateM ()
 assimilateUvarVal uvTarg uvSrc
-                                | uvTarg == uvSrc      = return ()
-                                | otherwise            = do
-  values <- use uvarValues
-  let srcVal  = Sequence.index values (uvarToInt uvSrc)
-  let targVal = Sequence.index values (uvarToInt uvTarg)
-  case srcVal of
-    UVarEliminated -> return () -- Happens from duplicate constraints
-    _              -> do
-      let v = intersectUVarValue srcVal targVal
-      guard (contents v /= Just EmptyNode)
-      uvarValues.(ix $ uvarToInt uvTarg) .= v
-      uvarValues.(ix $ uvarToInt uvSrc)  .= UVarEliminated
+  | uvTarg == uvSrc = return ()
+  | otherwise       = do
+      vals <- use uvarValues
+      let !srcIdx  = uvarToInt uvSrc
+          !targIdx = uvarToInt uvTarg
+          !srcVal  = vals IntMap.! srcIdx
+      case srcVal of
+        UVarEliminated -> return () -- Happens from duplicate constraints
+        _              -> do
+          let !targVal = vals IntMap.! targIdx
+              !v = intersectUVarValue srcVal targVal
+          guard (contents v /= Just EmptyNode)
+          uvarValues .= IntMap.insert srcIdx UVarEliminated (IntMap.insert targIdx v vals)
 
 
 mergeNodeIntoUVarVal :: UVar -> Node -> [SuspendedConstraint] -> EnumerateM ()
 mergeNodeIntoUVarVal uv n scs = do
-  uv' <- getUVarRepresentative uv
-  let idx = uvarToInt uv'
-  uvarValues.(ix idx) %= intersectUVarValue (UVarUnenumerated (Just n) scs)
-  newValues <- use uvarValues
-  guard (contents (Sequence.index newValues idx) /= Just EmptyNode)
+  uf   <- use uvarRepresentative
+  vals <- use uvarValues
+  let (!uv', !uf') = UnionFind.find uv uf
+      !idx = uvarToInt uv'
+      !v   = intersectUVarValue (UVarUnenumerated (Just n) scs) (vals IntMap.! idx)
+  guard (contents v /= Just EmptyNode)
+  id %= (uvarRepresentative .~ uf') . (uvarValues .~ IntMap.insert idx v vals)
 
 
 ---------------------
@@ -252,18 +250,21 @@ enumerateNode []  n         =
 enumerateNode scs n         =
   let (hereConstraints, descendantConstraints) = partition (\(SuspendedConstraint pt _) -> isTerminalPathTrie pt) scs
   in case hereConstraints of
-       []       -> case n of
-                     Mu _    -> TermFragmentUVar <$> addUVarValue (Just n)
-                     Node es -> enumerateEdge scs =<< choose es
-                     _       -> error $ "enumerateNode: unexpected node " <> show n
+       [] -> case n of
+               Mu _    -> TermFragmentUVar <$> addUVarValue (Just n)
+               Node es -> enumerateEdge scs =<< choose es
+               _       -> error $ "enumerateNode: unexpected node " <> show n
 
-       (x : xs) -> do reps <- mapM (getUVarRepresentative . scGetUVar) hereConstraints
-                      forM_ xs $ \sc -> uvarRepresentative %= UnionFind.union (scGetUVar x) (scGetUVar sc)
-                      uv <- getUVarRepresentative (scGetUVar x)
-                      mapM_ (assimilateUvarVal uv) reps
-
-                      mergeNodeIntoUVarVal uv n descendantConstraints
-                      return $ TermFragmentUVar uv
+       (x : xs) -> do
+         uf0 <- use uvarRepresentative
+         let !repX = UnionFind.findPure (scGetUVar x) uf0
+             reps  = repX : map (\sc -> UnionFind.findPure (scGetUVar sc) uf0) xs
+             !uf1  = foldl' (\acc sc -> UnionFind.union (scGetUVar x) (scGetUVar sc) acc) uf0 xs
+             (!uv, !uf2) = UnionFind.find (scGetUVar x) uf1
+         uvarRepresentative .= uf2
+         mapM_ (assimilateUvarVal uv) reps
+         mergeNodeIntoUVarVal uv n descendantConstraints
+         return $ TermFragmentUVar uv
 
 enumerateEdge :: [SuspendedConstraint] -> Edge -> EnumerateM TermFragment
 enumerateEdge scs e = do
@@ -299,51 +300,47 @@ enumerateEdge scs e = do
 
 data ExpandableUVarResult = ExpansionStuck | ExpansionDone | ExpansionNext !UVar
 
--- Can speed this up with bitvectors
 firstExpandableUVar :: EnumerateM ExpandableUVarResult
 firstExpandableUVar = do
-    values <- use uvarValues
-    -- check representative uvars because only representatives are updated
-    candidateMaps <- mapM (\i -> do rep <- getUVarRepresentative (intToUVar i)
-                                    v <- getUVarValue rep
-                                    case v of
-                                        (UVarUnenumerated (Just (Mu _)) []) -> return IntMap.empty
-                                        (UVarUnenumerated (Just (Mu _)) _             ) -> return $ IntMap.singleton (uvarToInt rep) (Any False)
-                                        (UVarUnenumerated (Just _)      _)              -> return $ IntMap.singleton (uvarToInt rep) (Any False)
-                                        _                                               -> return IntMap.empty)
-                              [0..(Sequence.length values - 1)]
-    let candidates = IntMap.unions candidateMaps
-
-    if IntMap.null candidates then
-      return ExpansionDone
-     else do
-      uf <- use uvarRepresentative
-      let ruledOut = foldMap
-                      (\case (UVarUnenumerated _ scs) -> foldMap
-                                                             (\sc -> IntMap.singleton (uvarToInt (UnionFind.findPure (scGetUVar sc) uf)) (Any True))
-                                                             scs
-
-                             _                         -> IntMap.empty)
-                      values
-
-      let unconstrainedCandidateMap = IntMap.filter (not . getAny) (ruledOut <> candidates)
-      case IntMap.lookupMin unconstrainedCandidateMap of
-        Nothing     -> return ExpansionStuck
-        Just (i, _) -> return $ ExpansionNext $ intToUVar i
-
+  uf   <- use uvarRepresentative
+  vals <- use uvarValues
+  let candidates = IntMap.foldlWithKey'
+                     (\acc k v -> case v of
+                         UVarUnenumerated (Just (Mu _)) [] -> acc
+                         UVarUnenumerated (Just _)      _  -> IntMap.insert k (Any False) acc
+                         _                                 -> acc)
+                     IntMap.empty
+                     vals
+  if IntMap.null candidates then
+    return ExpansionDone
+   else do
+    let ruledOut = foldMap
+                     (\case UVarUnenumerated _ scs -> foldMap
+                                                         (\sc -> IntMap.singleton (uvarToInt (UnionFind.findPure (scGetUVar sc) uf)) (Any True))
+                                                         scs
+                            _                      -> IntMap.empty)
+                     vals
+        unconstrainedCandidateMap = IntMap.filter (not . getAny) (ruledOut <> candidates)
+    case IntMap.lookupMin unconstrainedCandidateMap of
+      Nothing     -> return ExpansionStuck
+      Just (i, _) -> return $ ExpansionNext $ intToUVar i
 
 
 enumerateOutUVar :: UVar -> EnumerateM TermFragment
-enumerateOutUVar uv = do UVarUnenumerated (Just n) scs <- getUVarValue uv
-                         uv' <- getUVarRepresentative uv
-
-                         t <- case n of
-                                Mu _ -> enumerateNode scs (unfoldOuterRec n)
-                                _    -> enumerateNode scs n
-
-                         uv1 <- getUVarRepresentative uv'
-                         uvarValues.(ix $ uvarToInt uv1) .= UVarEnumerated t
-                         return t
+enumerateOutUVar uv = do
+  uf   <- use uvarRepresentative
+  vals <- use uvarValues
+  let !uv' = UnionFind.findPure uv uf
+  case vals IntMap.! uvarToInt uv' of
+    UVarUnenumerated (Just n) scs -> do
+      t <- case n of
+             Mu _ -> enumerateNode scs (unfoldOuterRec n)
+             _    -> enumerateNode scs n
+      uf1 <- use uvarRepresentative
+      let !uv1 = UnionFind.findPure uv' uf1
+      uvarValues %= IntMap.insert (uvarToInt uv1) (UVarEnumerated t)
+      return t
+    other -> error $ "enumerateOutUVar: unexpected " <> show other
 
 enumerateOutFirstExpandableUVar :: EnumerateM ()
 enumerateOutFirstExpandableUVar = do
