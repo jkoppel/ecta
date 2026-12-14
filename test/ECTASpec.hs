@@ -277,6 +277,13 @@ spec = do
 
        Set.intersection (collectAllIds n) (collectAllIds m) `shouldBe` Set.empty
 
+  describe "regression tests" $ do
+    it "recursive intersection refolds deterministically without prior unfolding" $ do
+      let m  = createMu $ \r -> Node [Edge "reg_a" [], Edge "reg_f" [r]]
+          n1 = Node [Edge "reg_a" [], Edge "reg_f" [m]]
+          n2 = Node [Edge "reg_a" [], Edge "reg_f" [m], Edge "reg_b" []]
+      intersect n1 n2 `shouldBe` m
+
 -------------------------------------
 --- Example inputs for the intersection tests
 -------------------------------------

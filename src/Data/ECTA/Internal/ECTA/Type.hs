@@ -362,10 +362,14 @@ instance Interned Node where
       , internedNodeFree        = Set.unions (concatMap (map freeVars . edgeChildren) es)
       }
   identify _ UninternedEmptyNode = EmptyNode
-  identify i (UninternedMu n)    = res
+  identify i (UninternedMu n) =
+    case body of
+      InternedNode _ | Set.null (freeVars res) -> unfolded `seq` res
+      _                                        -> res
     where
-      body = n (RecInt i)
-      res  = InternedMu $ MkInternedMu {
+      body     = n (RecInt i)
+      unfolded = registerUnfoldedMu res (substFree (RecInt i) res body)
+      res      = InternedMu $ MkInternedMu {
         internedMuId       = i
       , internedMuBody     = body
 
@@ -390,7 +394,7 @@ instance Interned Node where
         --
         -- QED.
       , internedMuShape    = shape n
-      , internedMuUnfolded = registerUnfoldedMu res (substFree (RecInt i) res body)
+      , internedMuUnfolded = unfolded
       , internedMuIsSimple = case body of
           InternedNode nd -> all (all isSimpleChild . edgeChildren) (internedNodeEdges nd)
           _               -> False
