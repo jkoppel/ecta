@@ -486,7 +486,8 @@ naiveDenotationBounded maxDepth node = Pipes.toList $ every (go maxDepth node)
                                     | otherwise -> go (Just $ d - 1) (unfoldOuterRec n)
     go _       (Rec _)   = error "naiveDenotation: unexpected Rec"
     go mbDepth (Node es) = do
-      e <- Select $ each es
+      let (nonRec, rec) = partition (all ((== 0) . numNestedMu) . edgeChildren) es
+      e <- Select $ each (nonRec ++ rec)
 
       children <- mapM (go mbDepth) (edgeChildren e)
 

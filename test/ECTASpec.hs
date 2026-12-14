@@ -295,6 +295,14 @@ spec = do
                    ]
       reducePartially n `shouldBe` Node [Edge "g" [x]]
 
+    it "naiveDenotation does not starve base cases on recursive Mu nodes" $ do
+      -- Intern "succ_reg" before "zero_reg" so symbolId "succ_reg" < symbolId "zero_reg"
+      let _ = Symbol "succ_reg"
+          _ = Symbol "zero_reg"
+          nat = createMu $ \r -> Node [Edge "succ_reg" [r], Edge "zero_reg" []]
+      take 2 (naiveDenotation nat) `shouldBe`
+        [Term "zero_reg" [], Term "succ_reg" [Term "zero_reg" []]]
+
 -------------------------------------
 --- Example inputs for the intersection tests
 -------------------------------------
