@@ -42,11 +42,13 @@ module Data.ECTA.Internal.ECTA.Enumeration (
   ) where
 
 import Control.Monad ( guard )
+import Data.Bits ( (.&.), (.|.), bit, complement, countTrailingZeros )
 import Data.IntMap.Strict ( IntMap )
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
 import Data.List ( foldl', partition )
 import Data.Maybe ( isJust )
+import Data.Word ( Word64 )
 import Control.Monad.Identity ( Identity )
 
 import Control.Lens ( use, (.~), (%~), (%=), (.=) )
@@ -300,11 +302,42 @@ enumerateEdge scs e = do
 
 data ExpandableUVarResult = ExpansionStuck | ExpansionDone | ExpansionNext !UVar
 
+data UVarSetOps s = UVarSetOps {
+    uvsEmpty    :: !s
+  , uvsInsert   :: !(Int -> s -> s)
+  , uvsNull     :: !(s -> Bool)
+  , uvsMinAvail :: !(s -> s -> Maybe Int)
+  }
+
+word64SetOps :: UVarSetOps Word64
+word64SetOps = UVarSetOps {
+    uvsEmpty    = 0
+  , uvsInsert   = \k s -> s .|. bit k
+  , uvsNull     = (== 0)
+  , uvsMinAvail = \cands ruled ->
+      let !avail = cands .&. complement ruled
+      in if avail == 0 then Nothing else Just (countTrailingZeros avail)
+  }
+{-# INLINE word64SetOps #-}
+
+intSetOps :: UVarSetOps IntSet.IntSet
+intSetOps = UVarSetOps {
+    uvsEmpty    = IntSet.empty
+  , uvsInsert   = IntSet.insert
+  , uvsNull     = IntSet.null
+  , uvsMinAvail = \cands ruled -> fst <$> IntSet.minView (IntSet.difference cands ruled)
+  }
+{-# INLINE intSetOps #-}
+
 firstExpandableUVar :: EnumerateM ExpandableUVarResult
 firstExpandableUVar = do
   uf   <- use uvarRepresentative
   vals <- use uvarValues
-  return (scanIntSet uf vals)
+  case IntMap.lookupMax vals of
+    Nothing -> return ExpansionDone
+    Just (maxKey, _)
+      | maxKey < 64 -> return (scan word64SetOps uf vals)
+      | otherwise   -> return (scan intSetOps uf vals)
   where
     isCandidate :: UVarValue -> Bool
     isCandidate (UVarUnenumerated (Just (Mu _)) []) = False
@@ -312,24 +345,24 @@ firstExpandableUVar = do
     isCandidate _                                   = False
     {-# INLINE isCandidate #-}
 
-    scanIntSet :: UnionFind -> IntMap UVarValue -> ExpandableUVarResult
-    scanIntSet uf vals =
-      let (!cands, !ruled) = IntMap.foldlWithKey' step (IntSet.empty, IntSet.empty) vals
-      in if IntSet.null cands then
+    scan :: UVarSetOps s -> UnionFind -> IntMap UVarValue -> ExpandableUVarResult
+    scan (UVarSetOps emptySet insertSet isNullSet minAvail) uf vals =
+      let (!cands, !ruled) = IntMap.foldlWithKey' step (emptySet, emptySet) vals
+      in if isNullSet cands then
            ExpansionDone
          else
-           case IntSet.minView (IntSet.difference cands ruled) of
-             Nothing     -> ExpansionStuck
-             Just (i, _) -> ExpansionNext (intToUVar i)
+           case minAvail cands ruled of
+             Nothing -> ExpansionStuck
+             Just i  -> ExpansionNext (intToUVar i)
       where
-        step :: (IntSet.IntSet, IntSet.IntSet) -> Int -> UVarValue -> (IntSet.IntSet, IntSet.IntSet)
         step (!cands, !ruled) !k v =
           case v of
             UVarUnenumerated _ scs ->
-              let !cands' = if isCandidate v then IntSet.insert k cands else cands
-                  !ruled' = foldl' (\r sc -> IntSet.insert (uvarToInt (UnionFind.findPure (scGetUVar sc) uf)) r) ruled scs
+              let !cands' = if isCandidate v then insertSet k cands else cands
+                  !ruled' = foldl' (\r sc -> insertSet (uvarToInt (UnionFind.findPure (scGetUVar sc) uf)) r) ruled scs
               in (cands', ruled')
             _ -> (cands, ruled)
+    {-# INLINE scan #-}
 
 
 enumerateOutUVar :: UVar -> EnumerateM TermFragment
