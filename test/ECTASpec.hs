@@ -309,6 +309,13 @@ spec = do
           n  = Node [Edge "f" [a], Edge "f" [ab]]
       length (getAllTerms (reduceFully n)) `shouldBe` 2
 
+    it "self-intersection preserves normalization and distributivity over union" $ do
+      let a  = Node [Edge "a" []]
+          ab = Node [Edge "a" [], Edge "b" []]
+          n  = Node [Edge "f" [a], Edge "f" [ab]]
+          c  = Node [Edge "c" []]
+      intersect n (union [n, c]) `shouldBe` union [intersect n n, intersect n c]
+
 -------------------------------------
 --- Example inputs for the intersection tests
 -------------------------------------

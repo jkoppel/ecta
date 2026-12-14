@@ -393,7 +393,7 @@ intersect :: Node -> Node -> Node
 intersect EmptyNode _ = EmptyNode
 intersect _ EmptyNode = EmptyNode
 intersect l r
-  | l == r    = l
+  | l == r, InternedMu _ <- l = l
   | l > r     = intersect r l
   | Set.null (freeVars l) && Set.null (freeVars r) = intersectClosedMemo l r
   | otherwise = intersectOpen (emptyIntersectionDom, l, r)
@@ -401,11 +401,13 @@ intersect l r
 ------ Closed-term fast path
 
 -- | PRECONDITION: Both arguments are non-empty (@/= EmptyNode@), closed (@Set.null (freeVars n)@),
---   and ordered (@l < r@). Non-empty + closed justifies using 'nodeIdentity' as the memo key.
+--   and ordered (@l <= r@). Non-empty + closed justifies using 'nodeIdentity' as the memo key.
 intersectClosedMemo :: Node -> Node -> Node
 intersectClosedMemo = memo2ById nodeIdentity nodeIdentity (NameTag "intersectClosed") computeClosed
   where
     computeClosed :: Node -> Node -> Node
+    computeClosed l' r'
+      | l' == r' = lookupRefoldedMu (nodeDropRedundantEdges l')
     computeClosed (InternedNode nd1) (InternedNode nd2) =
       lookupRefoldedMu (intersectInternedNodes intersectEdgeSameSymbol nd1 nd2)
     -- Get as deep in the non-mu node as possible before switching to the mu-aware intersection
@@ -452,7 +454,7 @@ intersectOpen (dom, l, r)
   | Set.null (freeVars l) && Set.null (freeVars r) && not (Map.null (idFree dom)) = intersect l r
 
   -- Special case for self-intersection (equality check is cheap of course: just uses the interned 'Id')
-  | l == r && Set.null (freeVars l) = l
+  | l == r && Set.null (freeVars l) = intersect l l
 
   -- Always intersect nodes in the same order. This is important for two reasons:
   --
