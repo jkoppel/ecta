@@ -44,7 +44,7 @@ module Data.ECTA.Internal.ECTA.Enumeration (
 import Control.Monad ( guard )
 import Data.IntMap.Strict ( IntMap )
 import qualified Data.IntMap.Strict as IntMap
-import Data.Monoid ( Any(..) )
+import qualified Data.IntSet as IntSet
 import Data.List ( foldl', partition )
 import Data.Maybe ( isJust )
 import Control.Monad.Identity ( Identity )
@@ -304,26 +304,32 @@ firstExpandableUVar :: EnumerateM ExpandableUVarResult
 firstExpandableUVar = do
   uf   <- use uvarRepresentative
   vals <- use uvarValues
-  let candidates = IntMap.foldlWithKey'
-                     (\acc k v -> case v of
-                         UVarUnenumerated (Just (Mu _)) [] -> acc
-                         UVarUnenumerated (Just _)      _  -> IntMap.insert k (Any False) acc
-                         _                                 -> acc)
-                     IntMap.empty
-                     vals
-  if IntMap.null candidates then
-    return ExpansionDone
-   else do
-    let ruledOut = foldMap
-                     (\case UVarUnenumerated _ scs -> foldMap
-                                                         (\sc -> IntMap.singleton (uvarToInt (UnionFind.findPure (scGetUVar sc) uf)) (Any True))
-                                                         scs
-                            _                      -> IntMap.empty)
-                     vals
-        unconstrainedCandidateMap = IntMap.filter (not . getAny) (ruledOut <> candidates)
-    case IntMap.lookupMin unconstrainedCandidateMap of
-      Nothing     -> return ExpansionStuck
-      Just (i, _) -> return $ ExpansionNext $ intToUVar i
+  return (scanIntSet uf vals)
+  where
+    isCandidate :: UVarValue -> Bool
+    isCandidate (UVarUnenumerated (Just (Mu _)) []) = False
+    isCandidate (UVarUnenumerated (Just _)      _)  = True
+    isCandidate _                                   = False
+    {-# INLINE isCandidate #-}
+
+    scanIntSet :: UnionFind -> IntMap UVarValue -> ExpandableUVarResult
+    scanIntSet uf vals =
+      let (!cands, !ruled) = IntMap.foldlWithKey' step (IntSet.empty, IntSet.empty) vals
+      in if IntSet.null cands then
+           ExpansionDone
+         else
+           case IntSet.minView (IntSet.difference cands ruled) of
+             Nothing     -> ExpansionStuck
+             Just (i, _) -> ExpansionNext (intToUVar i)
+      where
+        step :: (IntSet.IntSet, IntSet.IntSet) -> Int -> UVarValue -> (IntSet.IntSet, IntSet.IntSet)
+        step (!cands, !ruled) !k v =
+          case v of
+            UVarUnenumerated _ scs ->
+              let !cands' = if isCandidate v then IntSet.insert k cands else cands
+                  !ruled' = foldl' (\r sc -> IntSet.insert (uvarToInt (UnionFind.findPure (scGetUVar sc) uf)) r) ruled scs
+              in (cands', ruled')
+            _ -> (cands, ruled)
 
 
 enumerateOutUVar :: UVar -> EnumerateM TermFragment
