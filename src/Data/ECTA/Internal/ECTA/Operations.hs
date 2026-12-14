@@ -53,7 +53,7 @@ import Control.Monad.State.Strict ( evalState, State, MonadState(..), modify' )
 import Data.Hashable ( hash, Hashable(..) )
 import qualified Data.HashMap.Strict as HashMap
 import qualified Data.IntSet as IntSet
-import Data.List.Extended ( foldlMaybe, modifyAt, modifyAtMaybe )
+import Data.List.Extended ( foldlMaybe )
 import Data.List.Extra ( groupOn, nubSort, sortOn )
 import qualified Data.List.Ordered as Ordered
 import Data.Maybe ( catMaybes, fromMaybe )
@@ -64,7 +64,7 @@ import qualified Data.Map.Strict as Map
 import           Data.Set ( Set )
 import qualified Data.Set as Set
 
-import Control.Lens ( ix, (^?) )
+import Control.Lens ( (&), ix, (^?), (%~) )
 import Data.List.Index ( imap )
 
 import Data.ECTA.Internal.ECTA.Type
@@ -317,7 +317,7 @@ nodeDropRedundantEdges :: Node -> Node
 nodeDropRedundantEdges n@(InternedNode nd) =
   case internedNodeEdges nd of
     es@(_:_:_) -> let es' = dropRedundantEdges es
-                  in if length es' == length es then n else mkNodePreSorted es'
+                  in if length es' == length es then n else Node es'
     _          -> n
 nodeDropRedundantEdges n = n
 
@@ -360,7 +360,7 @@ mergeJoinEdges f = mergeJoinGroups (symbolId . edgeSymbol) joinGroup
 
 intersectInternedNodes :: (Edge -> Edge -> Edge) -> InternedNode -> InternedNode -> Node
 intersectInternedNodes f nd1 nd2 =
-  mkNodePreSorted $ mergeJoinEdges f (internedNodeEdges nd1) (internedNodeEdges nd2)
+  Node $ mergeJoinEdges f (internedNodeEdges nd1) (internedNodeEdges nd2)
 {-# INLINE intersectInternedNodes #-}
 
 intersectEdge :: Edge -> Edge -> Maybe Edge
@@ -409,10 +409,10 @@ intersectClosedMemo = memo2ById nodeIdentity nodeIdentity (NameTag "intersectClo
     computeClosed (InternedNode nd1) (InternedNode nd2) =
       lookupRefoldedMu (intersectInternedNodes intersectEdgeSameSymbol nd1 nd2)
     -- Get as deep in the non-mu node as possible before switching to the mu-aware intersection
-    computeClosed l'@(InternedMu _) r'@(InternedNode nd2)
-      | internedNodeNumNestedMu nd2 == 0 = lookupRefoldedMu (intersect (unfoldOuterRec l') r')
-    computeClosed l'@(InternedNode nd1) r'@(InternedMu _)
-      | internedNodeNumNestedMu nd1 == 0 = lookupRefoldedMu (intersect l' (unfoldOuterRec r'))
+    computeClosed l'@(InternedMu mu1) r'@(InternedNode nd2)
+      | internedNodeNumNestedMu nd2 == 0 || internedMuIsSimple mu1 = lookupRefoldedMu (intersect (unfoldOuterRec l') r')
+    computeClosed l'@(InternedNode nd1) r'@(InternedMu mu2)
+      | internedNodeNumNestedMu nd1 == 0 || internedMuIsSimple mu2 = lookupRefoldedMu (intersect l' (unfoldOuterRec r'))
     computeClosed l' r' =
       intersectOpen (emptyIntersectionDom, l', r')
 {-# NOINLINE intersectClosedMemo #-}
@@ -546,8 +546,7 @@ intersectOpenEdgeMemo = memo (NameTag "intersectOpenEdge") (\(dom, l, r) -> onEd
 union :: [Node] -> Node
 union ns = case filter (/= EmptyNode) ns of
              []  -> EmptyNode
-             [n] -> n
-             ns' -> mkNodePreSorted (Ordered.unionAll (sortOn head (filter (not . null) (map nodeEdges ns'))))
+             ns' -> Node (Ordered.unionAll (sortOn head (filter (not . null) (map nodeEdges ns'))))
 
 ----------------------
 ------ Path operations
@@ -556,11 +555,6 @@ union ns = case filter (/= EmptyNode) ns of
 ---------------
 --- Requiring paths
 ---------------
-
-modifyEdgeChild :: Int -> (Node -> Node) -> Edge -> Edge
-modifyEdgeChild p f e = case modifyAtMaybe p f (edgeChildren e) of
-                          Nothing  -> e
-                          Just cs' -> setChildren e cs'
 
 requirePath :: Path -> Node -> Node
 requirePath EmptyPath       n                = n
@@ -573,15 +567,16 @@ requirePathMemo :: Path -> Node -> Node
 requirePathMemo = memo2 (NameTag "requirePath") goPath
   where
     goPath :: Path -> Node -> Node
-    goPath (ConsPath p ps) n@(InternedNode _) =
-      modifyNode n $ map (modifyEdgeChild p (requirePath ps))
-                   . filter (\e -> length (edgeChildren e) > p)
+    goPath (ConsPath p ps) (InternedNode nd) =
+      Node $ map (\e -> setChildren e (requirePathList (ConsPath p ps) (edgeChildren e)))
+           $ filter (\e -> length (edgeChildren e) > p)
+                    (internedNodeEdges nd)
     goPath _ n = n
 {-# NOINLINE requirePathMemo #-}
 
 requirePathList :: Path -> [Node] -> [Node]
 requirePathList EmptyPath       ns = ns
-requirePathList (ConsPath p ps) ns = modifyAt p (requirePath ps) ns
+requirePathList (ConsPath p ps) ns = ns & ix p %~ requirePath ps
 
 ---------------
 --- Single-step path lookup
@@ -624,7 +619,10 @@ instance Pathable Node Node where
   modifyAtPath f EmptyPath       n         = f n
   modifyAtPath _ _               EmptyNode = EmptyNode
   modifyAtPath f p               n@(Mu _)  = modifyAtPath f p (unfoldOuterRec n)
-  modifyAtPath f (ConsPath p ps) n@(Node _) = modifyNode n (map (modifyEdgeChild p (modifyAtPath f ps)))
+  modifyAtPath f (ConsPath p ps) (Node es) = Node (map goEdge es)
+    where
+      goEdge :: Edge -> Edge
+      goEdge e = setChildren e (edgeChildren e & ix p %~ modifyAtPath f ps)
   modifyAtPath _ p               n         = error $ "modifyAtPath: unexpected path " <> show p <> " for node " <> show n
 
 instance Pathable [Node] Node where
@@ -641,7 +639,7 @@ instance Pathable [Node] Node where
                                       Just n  -> getAllAtPath ps n
 
   modifyAtPath _ EmptyPath       ns = ns
-  modifyAtPath f (ConsPath p ps) ns = modifyAt p (modifyAtPath f ps) ns
+  modifyAtPath f (ConsPath p ps) ns = ns & ix p %~ modifyAtPath f ps
 
 
 

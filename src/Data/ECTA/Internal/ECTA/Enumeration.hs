@@ -264,13 +264,8 @@ refreshReferencedUVars = do
 ---------------------
 
 enumerateNode :: Seq SuspendedConstraint -> Node -> EnumerateM TermFragment
-enumerateNode _              EmptyNode = mzero
-enumerateNode Sequence.Empty n         =
-  case n of
-    Mu _    -> TermFragmentUVar <$> addUVarValue (Just n)
-    Node es -> enumerateEdge Sequence.Empty =<< choose es
-    _       -> error $ "enumerateNode: unexpected node " <> show n
-enumerateNode scs            n         =
+enumerateNode _   EmptyNode = mzero
+enumerateNode scs n         =
   let (hereConstraints, descendantConstraints) = Sequence.partition (\(SuspendedConstraint pt _) -> isTerminalPathTrie pt) scs
   in case hereConstraints of
        Sequence.Empty -> case n of
@@ -288,21 +283,12 @@ enumerateNode scs            n         =
 
 enumerateEdge :: Seq SuspendedConstraint -> Edge -> EnumerateM TermFragment
 enumerateEdge scs e = do
-  let cs = edgeChildren e
-  case scs of
-    Sequence.Empty -> return ()
-    _              -> do
-      let highestConstraintIndex = getMax $ foldMap (\sc -> Max $ fromMaybe (-1) $ getMaxNonemptyIndex $ scGetPathTrie sc) scs
-      guard $ highestConstraintIndex < length cs
+  let highestConstraintIndex = getMax $ foldMap (\sc -> Max $ fromMaybe (-1) $ getMaxNonemptyIndex $ scGetPathTrie sc) scs
+  guard $ highestConstraintIndex < length (edgeChildren e)
 
-  let eclasses = unsafeGetEclasses (edgeEcs e)
-  scs' <- if null eclasses then return scs
-          else do
-            newScs <- Sequence.fromList <$> mapM pecToSuspendedConstraint eclasses
-            return (scs <> newScs)
-  case scs' of
-    Sequence.Empty -> TermFragmentNode (edgeSymbol e) <$> mapM (enumerateNode Sequence.Empty) cs
-    _              -> TermFragmentNode (edgeSymbol e) <$> imapM (\i n -> enumerateNode (descendScs i scs') n) cs
+  newScs <- Sequence.fromList <$> mapM pecToSuspendedConstraint (unsafeGetEclasses $ edgeEcs e)
+  let scs' = scs <> newScs
+  TermFragmentNode (edgeSymbol e) <$> imapM (\i n -> enumerateNode (descendScs i scs') n) (edgeChildren e)
 
 
 ---------------------

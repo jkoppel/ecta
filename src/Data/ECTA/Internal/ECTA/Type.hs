@@ -24,7 +24,6 @@ module Data.ECTA.Internal.ECTA.Type (
   , substFree
   , freeVars
   , modifyNode
-  , mkNodePreSorted
   , createMu
   , lookupRefoldedMu
   ) where
@@ -191,6 +190,10 @@ data InternedMu = MkInternedMu {
 
       -- | Lazily cached one-step unfolding: @substFree (RecInt internedMuId) this internedMuBody@
     , internedMuUnfolded :: Node
+
+      -- | True iff @internedMuBody@ is a 1-step 'InternedNode' whose edge children are only
+      --   recursive back-references ('Rec') or closed finite subnodes (no nested 'Mu's).
+    , internedMuIsSimple :: !Bool
     }
 
 instance Show InternedMu where
@@ -388,7 +391,14 @@ instance Interned Node where
         -- QED.
       , internedMuShape    = shape n
       , internedMuUnfolded = registerUnfoldedMu res (substFree (RecInt i) res body)
+      , internedMuIsSimple = case body of
+          InternedNode nd -> all (all isSimpleChild . edgeChildren) (internedNodeEdges nd)
+          _               -> False
       }
+        where
+          isSimpleChild :: Node -> Bool
+          isSimpleChild (Rec _) = True
+          isSimpleChild c       = numNestedMu c == 0 && Set.null (freeVars c)
 
   cache = nodeCache
 
@@ -515,12 +525,6 @@ mkNode :: [Edge] -> Node
 mkNode es = case removeEmptyEdges es of
               []  -> EmptyNode
               es' -> intern $ UninternedNode $ nubSort es'
-
--- | Construct a Node from a list of edges that is already non-empty, sorted by @Ord Edge@, and deduplicated.
-mkNodePreSorted :: [Edge] -> Node
-mkNodePreSorted [] = EmptyNode
-mkNodePreSorted es = intern (UninternedNode es)
-{-# INLINE mkNodePreSorted #-}
 
 _mkNodeAlreadyNubbed :: [Edge] -> Node
 _mkNodeAlreadyNubbed es = case removeEmptyEdges es of
