@@ -316,6 +316,10 @@ spec = do
           c  = Node [Edge "c" []]
       intersect n (union [n, c]) `shouldBe` union [intersect n n, intersect n c]
 
+    it "getPath handles minBound path index without hanging or corrupting IntPairTable" $ do
+      let n = Node [Edge "f" [Node [Edge "a" []]]]
+      getPath (path [minBound]) n `shouldBe` EmptyNode
+
 -------------------------------------
 --- Example inputs for the intersection tests
 -------------------------------------
