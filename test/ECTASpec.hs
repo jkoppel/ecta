@@ -277,6 +277,49 @@ spec = do
 
        Set.intersection (collectAllIds n) (collectAllIds m) `shouldBe` Set.empty
 
+  describe "regression tests" $ do
+    it "recursive intersection refolds deterministically without prior unfolding" $ do
+      let m  = createMu $ \r -> Node [Edge "reg_a" [], Edge "reg_f" [r]]
+          n1 = Node [Edge "reg_a" [], Edge "reg_f" [m]]
+          n2 = Node [Edge "reg_a" [], Edge "reg_f" [m], Edge "reg_b" []]
+      intersect n1 n2 `shouldBe` m
+
+    it "reducePartially does not crash on subsumption with open recursive references" $ do
+      let a = Node [Edge "a" []]
+          b = Node [Edge "b" []]
+          x = createMu $ \r -> Node [Edge "a" [], Edge "f" [r]]
+          y = createMu $ \r -> Node [Edge "a" [], Edge "f" [r], Edge "f" [a]]
+          n = Node [ Edge "g" [x]
+                   , Edge "g" [y]
+                   , mkEdge "h" [a, b] (mkEqConstraints [[path [0], path [1]]])
+                   ]
+      reducePartially n `shouldBe` Node [Edge "g" [x]]
+
+    it "naiveDenotation does not starve base cases on recursive Mu nodes" $ do
+      -- Intern "succ_reg" before "zero_reg" so symbolId "succ_reg" < symbolId "zero_reg"
+      let _ = Symbol "succ_reg"
+          _ = Symbol "zero_reg"
+          nat = createMu $ \r -> Node [Edge "succ_reg" [r], Edge "zero_reg" []]
+      take 2 (naiveDenotation nat) `shouldBe`
+        [Term "zero_reg" [], Term "succ_reg" [Term "zero_reg" []]]
+
+    it "reduceFully prunes redundant edges on unchanged nodes" $ do
+      let a  = Node [Edge "a" []]
+          ab = Node [Edge "a" [], Edge "b" []]
+          n  = Node [Edge "f" [a], Edge "f" [ab]]
+      length (getAllTerms (reduceFully n)) `shouldBe` 2
+
+    it "self-intersection preserves normalization and distributivity over union" $ do
+      let a  = Node [Edge "a" []]
+          ab = Node [Edge "a" [], Edge "b" []]
+          n  = Node [Edge "f" [a], Edge "f" [ab]]
+          c  = Node [Edge "c" []]
+      intersect n (union [n, c]) `shouldBe` union [intersect n n, intersect n c]
+
+    it "getPath handles minBound path index without hanging or corrupting IntPairTable" $ do
+      let n = Node [Edge "f" [Node [Edge "a" []]]]
+      getPath (path [minBound]) n `shouldBe` EmptyNode
+
 -------------------------------------
 --- Example inputs for the intersection tests
 -------------------------------------

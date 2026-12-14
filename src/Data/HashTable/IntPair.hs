@@ -17,6 +17,8 @@ module Data.HashTable.IntPair (
 import Prelude hiding ( lookup )
 
 import Data.Bits ( (.&.), (.|.), shiftL, shiftR, xor )
+import Data.IntMap.Strict ( IntMap )
+import qualified Data.IntMap.Strict as IntMap
 import Data.IORef ( IORef, newIORef, readIORef, writeIORef )
 import qualified Data.Vector.Mutable as VM
 import qualified Data.Vector.Primitive.Mutable as PUM
@@ -37,6 +39,7 @@ data TableData v = TableData
 data IntPairTable v = IntPairTable
   {-# UNPACK #-} !(IORef (TableData v))
   {-# UNPACK #-} !(IORef Int)
+  {-# UNPACK #-} !(IORef (IntMap v)) -- ^ Fallback for keys with @k1 == emptyKey@ ('minBound')
 
 -- | Fast 64-bit multiplicative hash for two 'Int' keys.
 hashPair :: Int -> Int -> Int
@@ -61,7 +64,8 @@ newSized !initCap = do
   td <- allocTableData cap
   dataRef <- newIORef td
   sizeRef <- newIORef 0
-  return $! IntPairTable dataRef sizeRef
+  sentinelRef <- newIORef IntMap.empty
+  return $! IntPairTable dataRef sizeRef sentinelRef
   where
     nextPow2 :: Int -> Int
     nextPow2 !n = go 16
@@ -74,10 +78,12 @@ new :: IO (IntPairTable v)
 new = newSized 64
 
 lookup :: forall v. IntPairTable v -> Int -> Int -> IO (Maybe v)
-lookup (IntPairTable dataRef _) !k1 !k2 = do
-  TableData mask _ keys vals <- readIORef dataRef
-  let !start = hashPair k1 k2 .&. mask
-  go mask keys vals start
+lookup (IntPairTable dataRef _ sentinelRef) !k1 !k2
+  | k1 == emptyKey = IntMap.lookup k2 <$> readIORef sentinelRef
+  | otherwise = do
+      TableData mask _ keys vals <- readIORef dataRef
+      let !start = hashPair k1 k2 .&. mask
+      go mask keys vals start
   where
     go :: Int -> PUM.IOVector Int -> VM.IOVector v -> Int -> IO (Maybe v)
     go !mask !keys !vals !slot = do
@@ -97,25 +103,39 @@ lookup (IntPairTable dataRef _) !k1 !k2 = do
 {-# INLINE lookup #-}
 
 insert :: IntPairTable v -> Int -> Int -> v -> IO ()
-insert tbl@(IntPairTable dataRef sizeRef) !k1 !k2 v = do
-  td@(TableData mask maxLoad keys vals) <- readIORef dataRef
-  !sz <- readIORef sizeRef
-  if sz >= maxLoad then do
-    grow tbl td
-    insert tbl k1 k2 v
-  else do
-    let !start = hashPair k1 k2 .&. mask
-    !isNew <- putSlot mask keys vals start k1 k2 v
-    if isNew then writeIORef sizeRef (sz + 1) else return ()
+insert tbl@(IntPairTable dataRef sizeRef sentinelRef) !k1 !k2 v
+  | k1 == emptyKey = do
+      m <- readIORef sentinelRef
+      writeIORef sentinelRef $! IntMap.insert k2 v m
+  | otherwise = do
+      td@(TableData mask maxLoad keys vals) <- readIORef dataRef
+      !sz <- readIORef sizeRef
+      if sz >= maxLoad then do
+        grow tbl td
+        insert tbl k1 k2 v
+      else do
+        let !start = hashPair k1 k2 .&. mask
+        !isNew <- putSlot mask keys vals start k1 k2 v
+        if isNew then writeIORef sizeRef (sz + 1) else return ()
 {-# INLINE insert #-}
 
 -- | Look up @(k1, k2)@ without allocating a @Maybe@ wrapper; on a miss, compute @val@,
 --   insert it, and return it.
 lookupOrInsert :: forall v. IntPairTable v -> Int -> Int -> v -> IO v
-lookupOrInsert tbl@(IntPairTable dataRef _) !k1 !k2 val = do
-  TableData mask _ keys vals <- readIORef dataRef
-  let !start = hashPair k1 k2 .&. mask
-  go mask keys vals start
+lookupOrInsert tbl@(IntPairTable dataRef _ sentinelRef) !k1 !k2 val
+  | k1 == emptyKey = do
+      m <- readIORef sentinelRef
+      case IntMap.lookup k2 m of
+        Just v  -> return v
+        Nothing -> do
+          let r = val
+          m' <- readIORef sentinelRef
+          writeIORef sentinelRef $! IntMap.insert k2 r m'
+          return r
+  | otherwise = do
+      TableData mask _ keys vals <- readIORef dataRef
+      let !start = hashPair k1 k2 .&. mask
+      go mask keys vals start
   where
     go :: Int -> PUM.IOVector Int -> VM.IOVector v -> Int -> IO v
     go !mask !keys !vals !slot = do
@@ -159,7 +179,7 @@ putSlot !mask !keys !vals = go
 {-# INLINE putSlot #-}
 
 grow :: forall v. IntPairTable v -> TableData v -> IO ()
-grow (IntPairTable dataRef _) (TableData oldMask _ oldKeys oldVals) = do
+grow (IntPairTable dataRef _ _) (TableData oldMask _ oldKeys oldVals) = do
   let !oldCap = oldMask + 1
       !newCap = oldCap `shiftL` 1
   newTd@(TableData newMask _ newKeys newVals) <- allocTableData newCap
@@ -181,7 +201,8 @@ grow (IntPairTable dataRef _) (TableData oldMask _ oldKeys oldVals) = do
             rehash oldCap newMask newKeys newVals (i + 1)
 
 reset :: IntPairTable v -> IO ()
-reset (IntPairTable dataRef sizeRef) = do
+reset (IntPairTable dataRef sizeRef sentinelRef) = do
   td <- allocTableData 64
   writeIORef dataRef td
   writeIORef sizeRef 0
+  writeIORef sentinelRef IntMap.empty
