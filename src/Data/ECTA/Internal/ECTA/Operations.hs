@@ -546,7 +546,6 @@ intersectOpenEdgeMemo = memo (NameTag "intersectOpenEdge") (\(dom, l, r) -> onEd
 union :: [Node] -> Node
 union ns = case filter (/= EmptyNode) ns of
              []  -> EmptyNode
-             [n] -> n
              ns' -> Node (Ordered.unionAll (sortOn head (filter (not . null) (map nodeEdges ns'))))
 
 ----------------------
