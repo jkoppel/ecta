@@ -235,31 +235,6 @@ mergeNodeIntoUVarVal uv n scs = do
 
 
 ---------------------
--------- Variant maintainer
----------------------
-
--- This thing here might be a performance issue. UPDATE: Yes it is; clocked at 1/3 the time and 1/2 the
--- allocations of enumerateFully
---
--- It exists because it was easier to code / might actually be faster
--- to update referenced uvars here than inline in firstExpandableUVar.
--- There is no Sequence.foldMapWithIndexM.
-refreshReferencedUVars :: EnumerateM ()
-refreshReferencedUVars = do
-  values <- use uvarValues
-  updated <- traverse (\case UVarUnenumerated n scs ->
-                               UVarUnenumerated n <$>
-                                   mapM (\sc -> SuspendedConstraint (scGetPathTrie sc)
-                                                                       <$> getUVarRepresentative (scGetUVar sc))
-                                        scs
-
-                             x                      -> return x)
-                      values
-
-  uvarValues .= updated
-
-
----------------------
 -------- Core enumeration algorithm
 ---------------------
 
@@ -315,9 +290,10 @@ firstExpandableUVar = do
     if IntMap.null candidates then
       return ExpansionDone
      else do
+      uf <- use uvarRepresentative
       let ruledOut = foldMap
                       (\case (UVarUnenumerated _ scs) -> foldMap
-                                                             (\sc -> IntMap.singleton (uvarToInt $ scGetUVar sc) (Any True))
+                                                             (\sc -> IntMap.singleton (uvarToInt (UnionFind.findPure (scGetUVar sc) uf)) (Any True))
                                                              scs
 
                              _                         -> IntMap.empty)
@@ -338,9 +314,8 @@ enumerateOutUVar uv = do UVarUnenumerated (Just n) scs <- getUVarValue uv
                                 Mu _ -> enumerateNode scs (unfoldOuterRec n)
                                 _    -> enumerateNode scs n
 
-
-                         uvarValues.(ix $ uvarToInt uv') .= UVarEnumerated t
-                         refreshReferencedUVars
+                         uv1 <- getUVarRepresentative uv'
+                         uvarValues.(ix $ uvarToInt uv1) .= UVarEnumerated t
                          return t
 
 enumerateOutFirstExpandableUVar :: EnumerateM ()
@@ -357,13 +332,7 @@ enumerateFully = do
   case muv of
     ExpansionStuck   -> mzero
     ExpansionDone    -> return ()
-    ExpansionNext uv -> do UVarUnenumerated (Just n) scs <- getUVarValue uv
-                           if scs == Sequence.Empty then
-                             case n of
-                               Mu _ -> return ()
-                               _    -> enumerateOutUVar uv >> enumerateFully
-                            else
-                             enumerateOutUVar uv >> enumerateFully
+    ExpansionNext uv -> enumerateOutUVar uv >> enumerateFully
 
 ---------------------
 -------- Expanding an enumerated term fragment into a term
