@@ -284,6 +284,17 @@ spec = do
           n2 = Node [Edge "reg_a" [], Edge "reg_f" [m], Edge "reg_b" []]
       intersect n1 n2 `shouldBe` m
 
+    it "reducePartially does not crash on subsumption with open recursive references" $ do
+      let a = Node [Edge "a" []]
+          b = Node [Edge "b" []]
+          x = createMu $ \r -> Node [Edge "a" [], Edge "f" [r]]
+          y = createMu $ \r -> Node [Edge "a" [], Edge "f" [r], Edge "f" [a]]
+          n = Node [ Edge "g" [x]
+                   , Edge "g" [y]
+                   , mkEdge "h" [a, b] (mkEqConstraints [[path [0], path [1]]])
+                   ]
+      reducePartially n `shouldBe` Node [Edge "g" [x]]
+
 -------------------------------------
 --- Example inputs for the intersection tests
 -------------------------------------

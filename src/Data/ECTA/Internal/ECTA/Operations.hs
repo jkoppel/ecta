@@ -283,14 +283,14 @@ edgeSubsumes e1 e2
       | otherwise  = combineEqConstraints ec1 ec2 == ec2
 
 -- | True iff @n2 <= n1@ (i.e. @intersect n1 n2 == n2@), without constructing intersection nodes.
+--   Conservatively returns 'False' on distinct open nodes (which may contain unresolved 'Rec' variables).
 nodeSubsumes :: Node -> Node -> Bool
 nodeSubsumes n1 n2
   | n1 == n2        = True
   | n2 == EmptyNode = True
   | n1 == EmptyNode = False
-nodeSubsumes n1 n2
   | Set.null (freeVars n1) && Set.null (freeVars n2) = nodeSubsumesClosed n1 n2
-  | otherwise                                        = computeSubsumes n1 n2
+  | otherwise                                        = False
 
 nodeSubsumesClosed :: Node -> Node -> Bool
 nodeSubsumesClosed = memo2ById nodeIdentity nodeIdentity (NameTag "nodeSubsumes") computeSubsumes
