@@ -409,10 +409,10 @@ intersectClosedMemo = memo2ById nodeIdentity nodeIdentity (NameTag "intersectClo
     computeClosed (InternedNode nd1) (InternedNode nd2) =
       lookupRefoldedMu (intersectInternedNodes intersectEdgeSameSymbol nd1 nd2)
     -- Get as deep in the non-mu node as possible before switching to the mu-aware intersection
-    computeClosed l'@(InternedMu _) r'@(InternedNode nd2)
-      | internedNodeNumNestedMu nd2 == 0 = lookupRefoldedMu (intersect (unfoldOuterRec l') r')
-    computeClosed l'@(InternedNode nd1) r'@(InternedMu _)
-      | internedNodeNumNestedMu nd1 == 0 = lookupRefoldedMu (intersect l' (unfoldOuterRec r'))
+    computeClosed l'@(InternedMu mu1) r'@(InternedNode nd2)
+      | internedNodeNumNestedMu nd2 == 0 || internedMuIsSimple mu1 = lookupRefoldedMu (intersect (unfoldOuterRec l') r')
+    computeClosed l'@(InternedNode nd1) r'@(InternedMu mu2)
+      | internedNodeNumNestedMu nd1 == 0 || internedMuIsSimple mu2 = lookupRefoldedMu (intersect l' (unfoldOuterRec r'))
     computeClosed l' r' =
       intersectOpen (emptyIntersectionDom, l', r')
 {-# NOINLINE intersectClosedMemo #-}
